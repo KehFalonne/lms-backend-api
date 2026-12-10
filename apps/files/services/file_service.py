@@ -17,8 +17,19 @@ from apps.files.storage import (
 from apps.common.exceptions.handlers import global_exception_handler  # noqa: F401
 from rest_framework.exceptions import ValidationError
 
-MAX_FILE_SIZE_MB = 50
-UPLOAD_FOLDERS = {"uploads", "profiles", "materials", "submissions"}
+MAX_FILE_SIZE_MB = 50  # fallback when the platform setting is unavailable
+
+
+def _max_upload_mb() -> int:
+    try:
+        from apps.university.services.settings_service import PlatformSettings
+
+        value = PlatformSettings.get("security.max_upload_mb", {})
+        mb = value.get("mb") if isinstance(value, dict) else None
+        return int(mb) if mb and int(mb) > 0 else MAX_FILE_SIZE_MB
+    except Exception:
+        return MAX_FILE_SIZE_MB
+UPLOAD_FOLDERS = {"uploads", "profiles", "materials", "submissions", "thumbnails"}
 ALLOWED_EXTENSIONS = {
     # documents
     "pdf",
@@ -64,9 +75,10 @@ class FileService:
             raise ValidationError({"file": [f"Extension '.{ext}' is not allowed."]})
         if size_bytes <= 0:
             raise ValidationError({"file": ["File size must be positive."]})
-        if size_bytes > MAX_FILE_SIZE_MB * 1024 * 1024:
+        max_mb = _max_upload_mb()
+        if size_bytes > max_mb * 1024 * 1024:
             raise ValidationError(
-                {"file": [f"File exceeds {MAX_FILE_SIZE_MB} MB limit."]}
+                {"file": [f"File exceeds {max_mb} MB limit."]}
             )
         mime, _ = mimetypes.guess_type(filename)
         # Browsers commonly reject audio/x-m4a even though the container is

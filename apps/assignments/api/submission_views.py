@@ -64,18 +64,13 @@ class SubmissionListCreateView(APIView):
     def get(self, request, pk):
         assignment = get_object_or_404(Assignment, pk=pk)
 
-        # Staff/superusers bypass. Otherwise the caller must have grading
-        # permission for this specific offering.
-        is_staff_user = request.user.is_staff or request.user.is_superuser
-        if not is_staff_user:
-            if not CanGradeCourse().has_object_permission(
-                request, self, assignment.course_offering
-            ):
-                return error_response(
-                    "You don't have permission to view submissions for this "
-                    "assignment.",
-                    status_code=403,
-                )
+        if not CanGradeCourse().has_object_permission(
+            request, self, assignment.course_offering
+        ):
+            return error_response(
+                "You don't have permission to view submissions for this assignment.",
+                status_code=403,
+            )
 
         qs = assignment.submissions.select_related("student").order_by("-submitted_at")
         return success_response(data=AssignmentSubmissionSerializer(qs, many=True).data)
@@ -135,9 +130,7 @@ class SubmissionDetailView(APIView):
                 data=AssignmentSubmissionSerializer(submission).data
             )
 
-        # Staff or grading-capable instructor can see it
-        is_staff_user = request.user.is_staff or request.user.is_superuser
-        if is_staff_user or CanGradeCourse().has_object_permission(
+        if CanGradeCourse().has_object_permission(
             request, self, submission.assignment.course_offering
         ):
             return success_response(
@@ -159,16 +152,13 @@ class GradeSubmissionView(APIView):
             pk=pk,
         )
 
-        # Staff bypass; instructors need CanGradeCourse on the offering
-        is_staff_user = request.user.is_staff or request.user.is_superuser
-        if not is_staff_user:
-            if not CanGradeCourse().has_object_permission(
-                request, self, submission.assignment.course_offering
-            ):
-                return error_response(
-                    "You don't have permission to grade this submission.",
-                    status_code=403,
-                )
+        if not CanGradeCourse().has_object_permission(
+            request, self, submission.assignment.course_offering
+        ):
+            return error_response(
+                "You don't have permission to grade this submission.",
+                status_code=403,
+            )
 
         serializer = GradeSubmissionSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)

@@ -31,6 +31,7 @@ PERMISSIONS = [
     ("roles.update", "Update roles", "roles"),
     ("roles.delete", "Delete roles", "roles"),
     ("roles.manage_permissions", "Manage role permissions", "roles"),
+    ("settings.manage", "Manage platform settings", "settings"),
     # academic structure
     ("academics.view", "View academic structure", "academics"),
     ("academics.manage", "Manage academic structure", "academics"),
@@ -70,6 +71,7 @@ PERMISSIONS = [
     ("announcements.manage", "Manage announcements", "announcements"),
     ("discussions.view", "View discussions", "discussions"),
     ("discussions.moderate", "Moderate discussions", "discussions"),
+    ("calendar.manage", "Manage calendar events", "calendar"),
     # analytics & audit
     ("analytics.view", "View analytics", "analytics"),
     ("audit.view", "View audit logs", "audit"),
@@ -172,6 +174,8 @@ ROLE_PERMISSIONS = {
         "analytics.view",
     ],
     "LECTURER": [
+        "academics.view",
+        "calendar.manage",
         "courses.view",
         "enrollments.view",
         "content.view",
@@ -187,7 +191,6 @@ ROLE_PERMISSIONS = {
         "assessments.delete",
         "assessments.publish",
         "questions.view",
-        "questions.manage",
         "grades.view",
         "grades.manage",
         "grades.publish",
@@ -198,6 +201,8 @@ ROLE_PERMISSIONS = {
         "analytics.view",
     ],
     "TEACHING_ASSISTANT": [
+        "academics.view",
+        "calendar.manage",
         "courses.view",
         "enrollments.view",
         "content.view",
@@ -209,6 +214,7 @@ ROLE_PERMISSIONS = {
         "discussions.view",
     ],
     "STUDENT": [
+        "academics.view",
         "courses.view",
         "content.view",
         "assignments.view",
@@ -218,6 +224,7 @@ ROLE_PERMISSIONS = {
         "discussions.view",
     ],
     "PARENT_GUARDIAN": [
+        "academics.view",
         "grades.view",
         "announcements.view",
     ],

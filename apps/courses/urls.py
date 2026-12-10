@@ -21,6 +21,11 @@ from .api.instructor_views import (
     OfferingInstructorListCreateView,
 )
 from .api.offering_views import CourseOfferingViewSet
+from .api.staff_views import (
+    StaffPendingEnrollmentsView,
+    StudentEnrollmentHistoryView,
+    StudentGradesSummaryView,
+)
 
 router = DefaultRouter()
 router.register(r"courses", CourseViewSet, basename="course")
@@ -85,6 +90,22 @@ urlpatterns = [
         "course-offerings/<uuid:offering_id>/gradebook/",
         GradebookView.as_view(),
         name="gradebook",
+    ),
+    # Staff workspace (enrollment processing + student records)
+    path(
+        "staff/pending-enrollments/",
+        StaffPendingEnrollmentsView.as_view(),
+        name="staff-pending-enrollments",
+    ),
+    path(
+        "students/<uuid:student_id>/enrollments/",
+        StudentEnrollmentHistoryView.as_view(),
+        name="student-enrollment-history",
+    ),
+    path(
+        "students/<uuid:student_id>/grades/summary/",
+        StudentGradesSummaryView.as_view(),
+        name="student-grades-summary",
     ),
     # Router URLs (courses + course-offerings CRUD)
     *router.urls,

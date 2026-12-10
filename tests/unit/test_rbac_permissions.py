@@ -1,7 +1,14 @@
 import pytest
 from django.contrib.auth import get_user_model
+import uuid
 
-from apps.accounts.models import Permission, Role, RolePermission, UserRole
+from apps.accounts.models import (
+    Permission,
+    Role,
+    RolePermission,
+    RoleScope,
+    UserRole,
+)
 
 User = get_user_model()
 pytestmark = pytest.mark.django_db
@@ -59,6 +66,26 @@ class TestUserRoleHelpers:
         UserRole.objects.create(user=user, role=rbac["role"], scope_type="GLOBAL")
         assert user.has_permission_code("courses.view")
         assert not user.has_permission_code("users.delete")
+
+    def test_scoped_permission_is_not_global(self, rbac):
+        user = User.objects.create_user(
+            email="scoped@x.y",
+            university_id="GU2",
+            password="p",
+            first_name="A",
+            last_name="B",
+        )
+        offering_id = uuid.uuid4()
+        UserRole.objects.create(
+            user=user,
+            role=rbac["role"],
+            scope_type=RoleScope.COURSE,
+            course_offering_id=offering_id,
+        )
+
+        assert not user.has_permission_code("courses.view")
+        assert user.has_course_permission_code(offering_id, "courses.view")
+        assert not user.has_course_permission_code(uuid.uuid4(), "courses.view")
 
     def test_superuser_has_all(self, rbac):
         su = User.objects.create_superuser(

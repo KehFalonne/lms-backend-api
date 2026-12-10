@@ -15,6 +15,7 @@ from apps.grading.serializers import (
     ResolveAppealSerializer,
 )
 from apps.grading.services.appeal_service import AppealError, AppealService
+from apps.common.feature_flags import FeatureEnabled
 
 
 class GradeAppealListCreateView(APIView):
@@ -24,17 +25,12 @@ class GradeAppealListCreateView(APIView):
     """
 
     serializer_class = GradeAppealSerializer
-    permission_classes = [IsAuthenticatedAndActive]
+    permission_classes = [IsAuthenticatedAndActive, FeatureEnabled("feature.grade_appeals")]
 
     def get(self, request, grade_id):
         grade = get_object_or_404(Grade, pk=grade_id)
-        # Student sees only their own; staff/instructors see all
-        is_grader = (
-            request.user.is_staff
-            or request.user.is_superuser
-            or CanGradeCourse().has_object_permission(
-                request, self, grade.grade_item.course_offering
-            )
+        is_grader = CanGradeCourse().has_object_permission(
+            request, self, grade.grade_item.course_offering
         )
         if not is_grader and grade.student_id != request.user.id:
             return error_response("Not allowed.", status_code=403)
@@ -77,13 +73,22 @@ class AppealQueueView(APIView):
     """
 
     serializer_class = GradeAppealSerializer
-    permission_classes = [IsAuthenticatedAndActive]
+    permission_classes = [IsAuthenticatedAndActive, FeatureEnabled("feature.grade_appeals")]
 
     def get(self, request):
-        is_admin = request.user.is_staff or request.user.is_superuser
-        codes = set(request.user.get_role_codes())
-        is_lecturer = bool(codes & {"LECTURER", "TEACHING_ASSISTANT", "HOD", "DEAN"})
-        if not (is_admin or is_lecturer):
+        is_admin = request.user.has_global_role(
+            "SUPER_ADMIN", "UNIVERSITY_ADMIN"
+        )
+        has_grading_permission = request.user.has_global_permission_code(
+            "grades.manage", "assignments.grade"
+        ) or request.user.user_roles.filter(
+            scope_type="COURSE",
+            role__role_permissions__permission__code__in=[
+                "grades.manage",
+                "assignments.grade",
+            ],
+        ).exists()
+        if not (is_admin or has_grading_permission):
             return error_response(
                 "Only lecturers and admins can view the appeals queue.",
                 status_code=403,
@@ -101,13 +106,25 @@ class AppealQueueView(APIView):
         elif status_filter != "ALL":
             qs = qs.filter(status=status_filter)
 
-        # Restrict to courses this lecturer teaches
-        if not is_admin and request.query_params.get("mine") == "true":
+        if not is_admin:
             from apps.courses.models import CourseInstructor
 
-            offering_ids = CourseInstructor.objects.filter(
-                user=request.user
+            instructor_offerings = CourseInstructor.objects.filter(
+                user=request.user, can_grade=True
             ).values_list("course_offering_id", flat=True)
+            scoped_offerings = request.user.user_roles.filter(
+                scope_type="COURSE",
+                role__role_permissions__permission__code__in=[
+                    "grades.manage",
+                    "assignments.grade",
+                ],
+            ).values_list("course_offering_id", flat=True)
+            offering_ids = set(instructor_offerings) | set(scoped_offerings)
+            if not offering_ids:
+                return error_response(
+                    "You are not authorized to review course appeals.",
+                    status_code=403,
+                )
             qs = qs.filter(grade__grade_item__course_offering_id__in=offering_ids)
 
         qs = qs.order_by("-created_at")
@@ -118,7 +135,7 @@ class AppealResolveView(APIView):
     """POST /api/v1/appeals/{id}/resolve/"""
 
     serializer_class = ResolveAppealSerializer
-    permission_classes = [IsAuthenticatedAndActive]
+    permission_classes = [IsAuthenticatedAndActive, FeatureEnabled("feature.grade_appeals")]
 
     def post(self, request, pk):
         appeal = get_object_or_404(
@@ -128,13 +145,8 @@ class AppealResolveView(APIView):
             pk=pk,
         )
 
-        # Reviewer must be staff, or grading-capable instructor on this course
-        is_reviewer = (
-            request.user.is_staff
-            or request.user.is_superuser
-            or CanGradeCourse().has_object_permission(
-                request, self, appeal.grade.grade_item.course_offering
-            )
+        is_reviewer = CanGradeCourse().has_object_permission(
+            request, self, appeal.grade.grade_item.course_offering
         )
         if not is_reviewer:
             return error_response("Not allowed.", status_code=403)
@@ -165,7 +177,7 @@ class AppealWithdrawView(APIView):
     """POST /api/v1/appeals/{id}/withdraw/"""
 
     serializer_class = GradeAppealSerializer
-    permission_classes = [IsAuthenticatedAndActive]
+    permission_classes = [IsAuthenticatedAndActive, FeatureEnabled("feature.grade_appeals")]
 
     def post(self, request, pk):
         appeal = get_object_or_404(GradeAppeal, pk=pk)

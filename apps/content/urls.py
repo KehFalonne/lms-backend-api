@@ -6,6 +6,7 @@ from .api.content_views import (
     ContentUnpublishView,
     ModuleContentListCreateView,
 )
+from .api.import_views import ImportUrlView
 from .api.module_views import (
     ModuleDetailView,
     OfferingModuleListCreateView,
@@ -13,6 +14,7 @@ from .api.module_views import (
 )
 
 urlpatterns = [
+    path("content/import-url/", ImportUrlView.as_view(), name="content-import-url"),
     # Modules (nested under offering)
     path(
         "course-offerings/<uuid:offering_id>/modules/",

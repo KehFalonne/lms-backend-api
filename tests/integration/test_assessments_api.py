@@ -7,7 +7,14 @@ from datetime import timedelta
 from rest_framework.test import APIClient
 
 from apps.academics.models import AcademicYear, Semester
-from apps.accounts.models import StaffProfile
+from apps.accounts.models import (
+    Permission,
+    Role,
+    RolePermission,
+    RoleScope,
+    StaffProfile,
+    UserRole,
+)
 from apps.assessments.models import (
     Assessment,
     AssessmentAttempt,
@@ -35,6 +42,23 @@ User = get_user_model()
 pytestmark = pytest.mark.django_db
 
 
+def _assign_role(user, code, permission_codes):
+    role, _ = Role.objects.get_or_create(
+        code=code,
+        defaults={"name": code.replace("_", " ").title(), "is_system_role": True},
+    )
+    for permission_code in permission_codes:
+        permission, _ = Permission.objects.get_or_create(
+            code=permission_code,
+            defaults={
+                "name": permission_code.replace(".", " ").title(),
+                "module": permission_code.split(".", 1)[0],
+            },
+        )
+        RolePermission.objects.get_or_create(role=role, permission=permission)
+    UserRole.objects.get_or_create(user=user, role=role, scope_type=RoleScope.GLOBAL)
+
+
 @pytest.fixture
 def api():
     return APIClient()
@@ -42,7 +66,7 @@ def api():
 
 @pytest.fixture
 def lecturer():
-    return User.objects.create_user(
+    user = User.objects.create_user(
         email="lec@x.y",
         university_id="GU2",
         password="p",
@@ -50,11 +74,23 @@ def lecturer():
         last_name="L",
         status="ACTIVE",
     )
+    _assign_role(
+        user,
+        "LECTURER",
+        [
+            "assessments.create",
+            "assessments.update",
+            "assessments.delete",
+            "assessments.publish",
+            "questions.view",
+        ],
+    )
+    return user
 
 
 @pytest.fixture
 def student():
-    return User.objects.create_user(
+    user = User.objects.create_user(
         email="stu@x.y",
         university_id="GU3",
         password="p",
@@ -62,11 +98,13 @@ def student():
         last_name="S",
         status="ACTIVE",
     )
+    _assign_role(user, "STUDENT", ["assessments.view"])
+    return user
 
 
 @pytest.fixture
 def staff():
-    return User.objects.create_user(
+    user = User.objects.create_user(
         email="staff@x.y",
         university_id="GU4",
         password="p",
@@ -75,6 +113,19 @@ def staff():
         status="ACTIVE",
         is_staff=True,
     )
+    _assign_role(
+        user,
+        "UNIVERSITY_ADMIN",
+        [
+            "assessments.create",
+            "assessments.update",
+            "assessments.delete",
+            "assessments.publish",
+            "questions.view",
+            "questions.manage",
+        ],
+    )
+    return user
 
 
 @pytest.fixture
@@ -616,6 +667,11 @@ class TestQuestionBank:
         assert [o["isCorrect"] for o in capital["options"]] == [False, True, False, False]
         assert [o["isCorrect"] for o in prime["options"]] == [False, False, True, False]
 
+        # Answer-key changes are audited per option (one flip per question).
+        from apps.audit.models import AuditLog
+
+        assert AuditLog.objects.filter(action="QUESTION_OPTION_UPDATED").count() == 2
+
         # Garbage file -> 400
         garbage = SimpleUploadedFile("bad.txt", b"hello world", content_type="text/plain")
         res = api.post(
@@ -951,10 +1007,23 @@ class TestAssessmentLifecycle:
         assert res.status_code == 200
         assert res.json()["data"]["status"] == AssessmentStatus.DRAFT
 
+        a.status = AssessmentStatus.PUBLISHED
+        a.available_from = timezone.now() + timedelta(days=1)
+        a.save(update_fields=["status", "available_from"])
         api.force_authenticate(user=student)
         res = api.get(f"/api/v1/assessments/{a.id}/")
         assert res.status_code == 200
         assert "status" not in res.json()["data"]
+        assert res.json()["data"]["maxAttempts"] == 1
+        assert res.json()["data"]["attemptsUsed"] == 0
+        assert res.json()["data"]["canStart"] is False
+
+        res = api.patch(
+            f"/api/v1/assessments/{a.id}/",
+            {"title": "Changed by student"},
+            format="json",
+        )
+        assert res.status_code == 403
 
     def test_publish_requires_questions(self, api, staff, setup):
         api.force_authenticate(user=staff)
@@ -966,7 +1035,7 @@ class TestAssessmentLifecycle:
         res = api.post(f"/api/v1/assessments/{a.id}/publish/")
         assert res.status_code == 400
 
-    def test_add_question_lecturer_cannot_publish_staff_can(
+    def test_lecturer_can_publish_own_assessment_staff_can_publish_any(
         self, api, lecturer, staff, setup
     ):
         api.force_authenticate(user=lecturer)
@@ -989,13 +1058,46 @@ class TestAssessmentLifecycle:
         )
         assert res.status_code == 201
 
-        res = api.post(f"/api/v1/assessments/{a.id}/publish/")
-        assert res.status_code == 403
-
-        api.force_authenticate(user=staff)
+        # Lecturer can publish their own non-CA assessment.
         res = api.post(f"/api/v1/assessments/{a.id}/publish/")
         assert res.status_code == 200
         assert res.json()["data"]["status"] == "PUBLISHED"
+
+    def test_lecturer_cannot_publish_others_or_ca_assessment(
+        self, api, lecturer, staff, setup
+    ):
+        api.force_authenticate(user=staff)
+        others = Assessment.objects.create(
+            course_offering=setup["offering"],
+            title="Staff quiz",
+            created_by=staff,
+        )
+        ca = Assessment.objects.create(
+            course_offering=setup["offering"],
+            title="CA exam",
+            created_by=lecturer,
+            is_code_gated=True,
+        )
+        bank = QuestionBank.objects.create(
+            title="B", owner=lecturer, course=setup["offering"].course
+        )
+        q = _make_mcq(bank)
+        for a in (others, ca):
+            AssessmentQuestion.objects.create(
+                assessment=a, question=q, position=1, points=q.default_points
+            )
+
+        api.force_authenticate(user=lecturer)
+        res = api.post(f"/api/v1/assessments/{others.id}/publish/")
+        assert res.status_code == 403
+
+        res = api.post(f"/api/v1/assessments/{ca.id}/publish/")
+        assert res.status_code == 403
+
+        # Staff can still publish the CA assessment.
+        api.force_authenticate(user=staff)
+        res = api.post(f"/api/v1/assessments/{ca.id}/publish/")
+        assert res.status_code == 200
 
     def test_bulk_attach_questions(self, api, lecturer, setup):
         api.force_authenticate(user=lecturer)
@@ -1187,6 +1289,205 @@ class TestCAAccessControl:
         )
         assert res.status_code == 200
         assert res.json()["data"]["proctoringEnabled"] is True
+
+
+class TestCAInvigilatorSessions:
+    """GET /ca-sessions/ — the invigilator's assigned-session feed."""
+
+    def _invigilator(self, email="inv@x.y", university_id="GU9"):
+        user = User.objects.create_user(
+            email=email,
+            university_id=university_id,
+            password="p",
+            first_name="Ina",
+            last_name="Vigil",
+            status="ACTIVE",
+        )
+        StaffProfile.objects.create(user=user, staff_number="INV-1")
+        return user
+
+    def _ca(self, setup, *, invigilator=None, **kwargs):
+        return Assessment.objects.create(
+            course_offering=setup["offering"],
+            title="CA Session",
+            created_by=setup["lecturer"],
+            proctoring_enabled=True,
+            ca_opens_at=timezone.now() + timedelta(hours=1),
+            ca_last_entry_at=timezone.now() + timedelta(hours=2),
+            time_limit_minutes=60,
+            ca_invigilator=invigilator,
+            **kwargs,
+        )
+
+    def test_non_staff_forbidden(self, api, lecturer):
+        api.force_authenticate(user=lecturer)
+        assert api.get("/api/v1/ca-sessions/").status_code == 403
+
+    def test_invigilator_sees_only_assigned(self, api, setup):
+        invigilator = self._invigilator()
+        assigned = self._ca(setup, invigilator=invigilator)
+        self._ca(setup)  # proctored, but not assigned to this invigilator
+
+        api.force_authenticate(user=invigilator)
+        res = api.get("/api/v1/ca-sessions/")
+        assert res.status_code == 200
+        rows = res.json()["data"]
+        assert len(rows) == 1
+        row = rows[0]
+        assert row["id"] == str(assigned.id)
+        assert row["courseCode"] == "CSC101"
+        assert row["courseTitle"] == "Intro"
+        assert row["codeIssued"] is False
+        assert row["timeLimitMinutes"] == 60
+        assert row["proctoringEnabled"] is True
+        assert row["caOpensAt"] is not None
+        assert row["caLastEntryAt"] is not None
+        assert row["invigilator"]["name"] == "Ina Vigil"
+        assert row["attemptStats"] == {
+            "enteredCount": 0,
+            "inProgressCount": 0,
+            "submittedCount": 0,
+            "flagsCount": 0,
+        }
+
+    def test_admin_sees_all_proctored(self, api, setup):
+        admin = User.objects.create_superuser(
+            email="root@x.y", university_id="GU0001", password="p"
+        )
+        self._ca(setup)
+        self._ca(setup)
+        api.force_authenticate(user=admin)
+        res = api.get("/api/v1/ca-sessions/")
+        assert res.status_code == 200
+        assert len(res.json()["data"]) == 2
+
+    def test_proctoring_disabled_excluded(self, api, setup):
+        invigilator = self._invigilator()
+        Assessment.objects.create(
+            course_offering=setup["offering"],
+            title="No Proctoring",
+            created_by=setup["lecturer"],
+            proctoring_enabled=False,
+            ca_invigilator=invigilator,
+        )
+        api.force_authenticate(user=invigilator)
+        assert api.get("/api/v1/ca-sessions/").json()["data"] == []
+
+    def test_attempt_stats_and_code_issued(self, api, setup):
+        invigilator = self._invigilator()
+        a = self._ca(setup, invigilator=invigilator)
+        a.access_code_hash = "hashed-code"
+        a.save(update_fields=["access_code_hash", "updated_at"])
+        other = User.objects.create_user(
+            email="stu2@x.y", university_id="GU31", password="p", status="ACTIVE"
+        )
+        active = AssessmentAttempt.objects.create(
+            assessment=a, student=setup["student"], status=AttemptStatus.IN_PROGRESS
+        )
+        AssessmentProctoringEvent.objects.create(attempt=active, event_type="TAB_SWITCH")
+        AssessmentProctoringEvent.objects.create(attempt=active, event_type="COPY")
+        AssessmentAttempt.objects.create(
+            assessment=a, student=other, status=AttemptStatus.SUBMITTED
+        )
+
+        api.force_authenticate(user=invigilator)
+        res = api.get("/api/v1/ca-sessions/")
+        assert res.status_code == 200
+        row = res.json()["data"][0]
+        assert row["codeIssued"] is True
+        assert row["attemptStats"] == {
+            "enteredCount": 2,
+            "inProgressCount": 1,
+            "submittedCount": 1,
+            "flagsCount": 2,
+        }
+
+
+class TestCAMonitoringPayload:
+    """CA monitor GET — summary counts, offering info, per-student progress."""
+
+    def _invigilator(self):
+        user = User.objects.create_user(
+            email="inv2@x.y",
+            university_id="GU92",
+            password="p",
+            first_name="Mona",
+            last_name="Tor",
+            status="ACTIVE",
+        )
+        StaffProfile.objects.create(user=user, staff_number="INV-2")
+        return user
+
+    def _assessment_with_question(self, setup, invigilator):
+        a = Assessment.objects.create(
+            course_offering=setup["offering"],
+            title="Monitored CA",
+            created_by=setup["lecturer"],
+            proctoring_enabled=True,
+            ca_invigilator=invigilator,
+        )
+        bank = QuestionBank.objects.create(
+            title="B", owner=setup["lecturer"], course=setup["offering"].course
+        )
+        q = _make_mcq(bank)
+        aq = AssessmentQuestion.objects.create(
+            assessment=a, question=q, position=1, points=2
+        )
+        return a, aq
+
+    def test_summary_counts_offering_and_progress(self, api, setup):
+        invigilator = self._invigilator()
+        a, aq = self._assessment_with_question(setup, invigilator)
+        other = User.objects.create_user(
+            email="stu9@x.y", university_id="GU33", password="p", status="ACTIVE"
+        )
+        attempt = AssessmentAttempt.objects.create(
+            assessment=a, student=setup["student"], status=AttemptStatus.IN_PROGRESS
+        )
+        AssessmentProctoringEvent.objects.create(attempt=attempt, event_type="TAB_SWITCH")
+        StudentAnswer.objects.create(
+            attempt=attempt, assessment_question=aq, answer_text=""
+        )
+        AssessmentAttempt.objects.create(
+            assessment=a, student=other, status=AttemptStatus.SUBMITTED
+        )
+
+        api.force_authenticate(user=invigilator)
+        res = api.get(f"/api/v1/assessments/{a.id}/ca-monitoring/")
+        assert res.status_code == 200
+        data = res.json()["data"]
+        assert data["courseOffering"] == {
+            "id": str(setup["offering"].id),
+            "courseCode": "CSC101",
+            "courseTitle": "Intro",
+        }
+        assert data["summary"] == {
+            "enteredCount": 2,
+            "inProgressCount": 1,
+            "submittedCount": 1,
+            "flaggedCount": 1,
+        }
+        by_id = {r["student"]["universityId"]: r for r in data["students"]}
+        row = by_id[setup["student"].university_id]
+        assert row["violationCount"] == 1
+        assert row["answeredCount"] == 1
+        assert row["totalQuestions"] == 1
+        assert row["latestEvent"]["type"] == "TAB_SWITCH"
+        assert by_id[other.university_id]["answeredCount"] == 0
+
+    def test_non_assigned_staff_forbidden(self, api, setup):
+        invigilator = self._invigilator()
+        other = User.objects.create_user(
+            email="inv3@x.y",
+            university_id="GU93",
+            password="p",
+            status="ACTIVE",
+        )
+        StaffProfile.objects.create(user=other, staff_number="INV-3")
+        a = self._assessment_with_question(setup, invigilator)[0]
+        api.force_authenticate(user=other)
+        res = api.get(f"/api/v1/assessments/{a.id}/ca-monitoring/")
+        assert res.status_code == 403
 
 
 class TestAttemptFlow:

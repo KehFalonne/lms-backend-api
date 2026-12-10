@@ -313,9 +313,9 @@ def import_word_questions(bank: QuestionBank, document: Document, user) -> list[
     # order answer keys rely on. Pin a strictly increasing timestamp instead.
     base = timezone.now()
     for idx, question in enumerate(created):
-        Question.objects.filter(pk=question.pk).update(
-            created_at=base + timedelta(microseconds=idx)
-        )
+        question.created_at = base + timedelta(microseconds=idx)
+        question._skip_audit_log = True  # timestamp pinning is not a content change
+        question.save(update_fields=["created_at", "updated_at"])
     return created
 
 
@@ -388,7 +388,9 @@ def apply_answer_key_to_questions(
         position = ord(label) - 64
         if position not in position_texts[target.id]:
             continue
-        target.options.update(is_correct=False)
-        target.options.filter(position=position).update(is_correct=True)
+        # Instance saves so the audit signal records each answer-key change.
+        for option in target.options.all():
+            option.is_correct = option.position == position
+            option.save(update_fields=["is_correct", "updated_at"])
         applied += 1
     return applied

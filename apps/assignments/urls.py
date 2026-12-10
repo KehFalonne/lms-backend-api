@@ -13,6 +13,7 @@ from .api.submission_views import (
     SubmissionListCreateView,
 )
 from .api.my_views import MyAssignmentsView
+from .api.peer_review_views import AssignmentPeerReviewsView, PeerReviewSubmitView
 
 urlpatterns = [
     # Assignments (nested under offering)
@@ -63,5 +64,15 @@ urlpatterns = [
         "assignment-submissions/<uuid:pk>/grade/",
         GradeSubmissionView.as_view(),
         name="submission-grade",
+    ),
+    path(
+        "assignments/<uuid:pk>/peer-reviews/",
+        AssignmentPeerReviewsView.as_view(),
+        name="assignment-peer-reviews",
+    ),
+    path(
+        "peer-reviews/<uuid:pk>/submit/",
+        PeerReviewSubmitView.as_view(),
+        name="peer-review-submit",
     ),
 ]

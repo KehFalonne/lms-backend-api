@@ -24,6 +24,9 @@ env = environ.Env(
     CORS_ALLOWED_ORIGINS=(list, []),
     JWT_ACCESS_TOKEN_LIFETIME_MINUTES=(int, 15),
     JWT_REFRESH_TOKEN_LIFETIME_DAYS=(int, 7),
+    TRUSTED_PROXY_IPS=(list, []),
+    AUDIT_RETENTION_DAYS=(int, 0),
+    AUDIT_FAIL_CLOSED=(bool, False),
 )
 
 # Load .env from project root if it exists
@@ -95,10 +98,10 @@ MIDDLEWARE = [
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
+    "apps.common.middleware.request_id.RequestIDMiddleware",
     "apps.audit.middleware.AuditContextMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
-    "apps.common.middleware.request_id.RequestIDMiddleware",
 ]
 
 ROOT_URLCONF = "config.urls"
@@ -240,6 +243,19 @@ SIMPLE_JWT = {
     "TOKEN_TYPE_CLAIM": "token_type",
     "JTI_CLAIM": "jti",
 }
+
+# Proxies whose X-Forwarded-For header is trusted for client IP resolution
+# (audit logs, login tracking). XFF is client-controlled — only honour it
+# when REMOTE_ADDR is one of these (e.g. your nginx/ALB in production).
+TRUSTED_PROXY_IPS = env("TRUSTED_PROXY_IPS")
+
+# Audit retention: records older than this many days are purged by the
+# daily beat job. 0 (default) keeps everything — policy is institutional.
+AUDIT_RETENTION_DAYS = env("AUDIT_RETENTION_DAYS")
+
+# When True, audit write failures raise instead of being logged and
+# swallowed, so the user operation fails when it can't be audited.
+AUDIT_FAIL_CLOSED = env("AUDIT_FAIL_CLOSED")
 
 # ──────────────────────────────────────────────────────────────────────
 # CORS (per backend architecture doc, section 42)

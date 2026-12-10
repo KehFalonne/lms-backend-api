@@ -2,9 +2,22 @@ from django.db.models.signals import post_delete, post_save, pre_save
 from django.dispatch import receiver
 
 from apps.academics.models import AcademicYear, Semester
-from apps.accounts.models import StudentProfile, User, UserRole
+from apps.accounts.models import (
+    Permission,
+    Role,
+    RolePermission,
+    StudentProfile,
+    User,
+    UserRole,
+)
 from apps.announcements.models import Announcement
-from apps.assessments.models import Assessment
+from apps.assessments.models import (
+    Assessment,
+    AssessmentAttempt,
+    Question,
+    QuestionBank,
+    QuestionOption,
+)
 from apps.assignments.models import Assignment, AssignmentSubmission
 from apps.audit.services.audit_service import AuditService
 from apps.common.audit_context import get_audit_actor, get_audit_request
@@ -15,6 +28,7 @@ from apps.courses.models import (
     CourseInstructor,
     CourseOffering,
 )
+from apps.files.models import File
 from apps.grading.models import Grade, GradeAppeal
 from apps.university.models import Department, Faculty, Programme
 
@@ -25,6 +39,13 @@ def _snapshot(instance, fields):
         value = getattr(instance, field, None)
         values[field] = str(value) if value is not None else None
     return values
+
+
+def _values_changed(old, new):
+    """True when an update changed any snapshotted field (or old is unknown)."""
+    if old is None or new is None:
+        return True
+    return old != new
 
 
 @receiver(pre_save, sender=User)
@@ -42,6 +63,10 @@ def capture_user_before_save(sender, instance, **kwargs):
 def audit_user_save(sender, instance, created, **kwargs):
     if getattr(instance, "_skip_audit_log", False):
         return
+    old_values = None if created else getattr(instance, "_audit_old_values", None)
+    new_values = _snapshot(instance, ("university_id", "email", "status", "is_active"))
+    if not created and not _values_changed(old_values, new_values):
+        return
     action = "USER_CREATED" if created else "USER_UPDATED"
     AuditService.record(
         action=action,
@@ -49,10 +74,8 @@ def audit_user_save(sender, instance, created, **kwargs):
         request=get_audit_request(),
         entity_type="User",
         entity_id=instance.pk,
-        old_values=None if created else getattr(instance, "_audit_old_values", None),
-        new_values=_snapshot(
-            instance, ("university_id", "email", "status", "is_active")
-        ),
+        old_values=old_values,
+        new_values=new_values,
     )
 
 
@@ -85,6 +108,10 @@ def capture_student_profile_before_save(sender, instance, **kwargs):
 def audit_student_profile_save(sender, instance, created, **kwargs):
     if getattr(instance, "_skip_audit_log", False):
         return
+    old_values = None if created else getattr(instance, "_audit_old_values", None)
+    new_values = _snapshot(instance, ("matricule_number", "current_level", "status"))
+    if not created and not _values_changed(old_values, new_values):
+        return
     action = "STUDENT_PROFILE_CREATED" if created else "STUDENT_PROFILE_UPDATED"
     AuditService.record(
         action=action,
@@ -92,10 +119,21 @@ def audit_student_profile_save(sender, instance, created, **kwargs):
         request=get_audit_request(),
         entity_type="StudentProfile",
         entity_id=instance.pk,
-        old_values=None if created else getattr(instance, "_audit_old_values", None),
-        new_values=_snapshot(
-            instance, ("matricule_number", "current_level", "status")
-        ),
+        old_values=old_values,
+        new_values=new_values,
+        metadata={"user_id": str(instance.user_id)},
+    )
+
+
+@receiver(post_delete, sender=StudentProfile)
+def audit_student_profile_delete(sender, instance, **kwargs):
+    AuditService.record(
+        action="STUDENT_PROFILE_DELETED",
+        actor=get_audit_actor(),
+        request=get_audit_request(),
+        entity_type="StudentProfile",
+        entity_id=instance.pk,
+        old_values=_snapshot(instance, ("matricule_number", "current_level", "status")),
         metadata={"user_id": str(instance.user_id)},
     )
 
@@ -156,6 +194,10 @@ def capture_semester_before_save(sender, instance, **kwargs):
 def audit_academic_year_save(sender, instance, created, **kwargs):
     if getattr(instance, "_skip_audit_log", False):
         return
+    old_values = None if created else getattr(instance, "_audit_old_values", None)
+    new_values = _snapshot(instance, ("name", "status", "is_current"))
+    if not created and not _values_changed(old_values, new_values):
+        return
     action = "ACADEMIC_YEAR_CREATED" if created else "ACADEMIC_YEAR_UPDATED"
     AuditService.record(
         action=action,
@@ -163,8 +205,8 @@ def audit_academic_year_save(sender, instance, created, **kwargs):
         request=get_audit_request(),
         entity_type="AcademicYear",
         entity_id=instance.pk,
-        old_values=None if created else getattr(instance, "_audit_old_values", None),
-        new_values=_snapshot(instance, ("name", "status", "is_current")),
+        old_values=old_values,
+        new_values=new_values,
     )
 
 
@@ -184,6 +226,12 @@ def audit_academic_year_delete(sender, instance, **kwargs):
 def audit_semester_save(sender, instance, created, **kwargs):
     if getattr(instance, "_skip_audit_log", False):
         return
+    old_values = None if created else getattr(instance, "_audit_old_values", None)
+    new_values = _snapshot(
+        instance, ("name", "status", "is_current", "academic_year_id")
+    )
+    if not created and not _values_changed(old_values, new_values):
+        return
     action = "SEMESTER_CREATED" if created else "SEMESTER_UPDATED"
     AuditService.record(
         action=action,
@@ -191,10 +239,8 @@ def audit_semester_save(sender, instance, created, **kwargs):
         request=get_audit_request(),
         entity_type="Semester",
         entity_id=instance.pk,
-        old_values=None if created else getattr(instance, "_audit_old_values", None),
-        new_values=_snapshot(
-            instance, ("name", "status", "is_current", "academic_year_id")
-        ),
+        old_values=old_values,
+        new_values=new_values,
     )
 
 
@@ -238,6 +284,10 @@ def _register_crud_audit(sender, *, prefix: str, fields: tuple[str, ...]):
     def _log_save(sender, instance, created, **kwargs):
         if getattr(instance, "_skip_audit_log", False):
             return
+        old_values = None if created else getattr(instance, "_audit_old_values", None)
+        new_values = _snapshot(instance, fields)
+        if not created and not _values_changed(old_values, new_values):
+            return
         action = f"{prefix}_{'CREATED' if created else 'UPDATED'}"
         AuditService.record(
             action=action,
@@ -245,10 +295,8 @@ def _register_crud_audit(sender, *, prefix: str, fields: tuple[str, ...]):
             request=get_audit_request(),
             entity_type=entity_type,
             entity_id=instance.pk,
-            old_values=(
-                None if created else getattr(instance, "_audit_old_values", None)
-            ),
-            new_values=_snapshot(instance, fields),
+            old_values=old_values,
+            new_values=new_values,
         )
 
     @receiver(post_delete, sender=sender, weak=False)
@@ -365,6 +413,53 @@ _register_crud_audit(
     ContentItem,
     prefix="CONTENT_ITEM",
     fields=("course_module_id", "title", "content_type", "is_published"),
+)
+
+# RBAC — role/permission changes govern who can do what, so they must be audited.
+_register_crud_audit(
+    Role, prefix="ROLE", fields=("code", "name", "is_system_role")
+)
+_register_crud_audit(
+    Permission, prefix="PERMISSION", fields=("code", "name", "module")
+)
+_register_crud_audit(
+    RolePermission, prefix="ROLE_PERMISSION", fields=("role_id", "permission_id")
+)
+
+# Assessment content & integrity
+_register_crud_audit(
+    QuestionBank,
+    prefix="QUESTION_BANK",
+    fields=("course_id", "department_id", "title", "visibility", "owner_id"),
+)
+_register_crud_audit(
+    Question,
+    prefix="QUESTION",
+    fields=(
+        "question_bank_id",
+        "question_type",
+        "text",
+        "difficulty",
+        "default_points",
+        "status",
+    ),
+)
+_register_crud_audit(
+    QuestionOption,
+    prefix="QUESTION_OPTION",
+    fields=("question_id", "text", "is_correct", "position"),
+)
+_register_crud_audit(
+    AssessmentAttempt,
+    prefix="ASSESSMENT_ATTEMPT",
+    fields=("assessment_id", "student_id", "attempt_number", "status", "total_score"),
+)
+
+# File uploads
+_register_crud_audit(
+    File,
+    prefix="FILE",
+    fields=("original_name", "mime_type", "size_bytes", "status", "uploaded_by_id"),
 )
 
 

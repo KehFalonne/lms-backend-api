@@ -1,10 +1,13 @@
 import pytest
+from datetime import timedelta
 from django.contrib.auth import get_user_model
+from django.utils import timezone
 
 from django.urls import reverse
 from rest_framework.test import APIClient
 
-from apps.accounts.models import StudentProfile, StaffProfile, UserStatus
+from apps.accounts.models import StudentProfile, StaffProfile, UserSession, UserStatus
+from apps.university.services.settings_service import PlatformSettings
 
 User = get_user_model()
 pytestmark = pytest.mark.django_db
@@ -172,6 +175,73 @@ class TestLogin:
         api.credentials(HTTP_AUTHORIZATION=f"Bearer {response.json()['data']['access']}")
         assert api.get("/api/v1/auth/me/").status_code == 200
 
+    def test_idle_access_request_revokes_session(self, api, student, monkeypatch):
+        monkeypatch.setattr(
+            PlatformSettings, "get", lambda key, default=None: {"minutes": 10}
+        )
+        login = api.post(
+            self.url,
+            {"identifier": "GU2026001", "password": "Student1234!"},
+            format="json",
+        ).json()["data"]
+        session = UserSession.objects.get(user=student, revoked_at__isnull=True)
+        UserSession.objects.filter(pk=session.pk).update(
+            last_activity_at=timezone.now() - timedelta(minutes=11)
+        )
+        api.credentials(HTTP_AUTHORIZATION=f"Bearer {login['access']}")
+
+        response = api.get("/api/v1/auth/me/")
+
+        assert response.status_code == 401
+        session.refresh_from_db()
+        assert session.last_activity_at <= timezone.now() - timedelta(minutes=10)
+
+    def test_authenticated_request_updates_last_activity(self, api, student, monkeypatch):
+        monkeypatch.setattr(
+            PlatformSettings, "get", lambda key, default=None: {"minutes": 10}
+        )
+        login = api.post(
+            self.url,
+            {"identifier": "GU2026001", "password": "Student1234!"},
+            format="json",
+        ).json()["data"]
+        session = UserSession.objects.get(user=student, revoked_at__isnull=True)
+        previous_activity = timezone.now() - timedelta(minutes=1)
+        UserSession.objects.filter(pk=session.pk).update(
+            last_activity_at=previous_activity
+        )
+        api.credentials(HTTP_AUTHORIZATION=f"Bearer {login['access']}")
+
+        response = api.get("/api/v1/auth/me/")
+
+        assert response.status_code == 200
+        session.refresh_from_db()
+        assert session.last_activity_at > previous_activity
+
+    def test_idle_refresh_request_revokes_session(self, api, student, monkeypatch):
+        monkeypatch.setattr(
+            PlatformSettings, "get", lambda key, default=None: {"minutes": 10}
+        )
+        login = api.post(
+            self.url,
+            {"identifier": "GU2026001", "password": "Student1234!"},
+            format="json",
+        ).json()["data"]
+        session = UserSession.objects.get(user=student, revoked_at__isnull=True)
+        UserSession.objects.filter(pk=session.pk).update(
+            last_activity_at=timezone.now() - timedelta(minutes=11)
+        )
+
+        response = api.post(
+            "/api/v1/auth/token/refresh/",
+            {"refresh": login["refresh"]},
+            format="json",
+        )
+
+        assert response.status_code == 401
+        session.refresh_from_db()
+        assert session.revoked_at is not None
+
 
 class TestMe:
     url = "/api/v1/auth/me/"
@@ -330,3 +400,27 @@ class TestUserCRUD:
         res = api.get(f"{self.url}?search=John")
         assert res.status_code == 200
         assert len(res.json()["data"]) >= 1
+
+    def test_profile_type_filter(self, api, superuser, student, lecturer):
+        plain_user = User.objects.create_user(
+            email="staff@graciousuniversity.edu",
+            university_id="GU0099",
+            password="Staff1234!",
+            first_name="Ray",
+            last_name="Gistry",
+        )
+        api.force_authenticate(user=superuser)
+
+        res = api.get(f"{self.url}?profile_type=student")
+        assert res.status_code == 200
+        ids = {u["id"] for u in res.json()["data"]}
+        assert str(student.id) in ids
+        assert str(lecturer.id) not in ids
+        assert str(plain_user.id) not in ids
+
+        res = api.get(f"{self.url}?profile_type=staff")
+        assert res.status_code == 200
+        ids = {u["id"] for u in res.json()["data"]}
+        assert str(lecturer.id) in ids
+        assert str(student.id) not in ids
+        assert str(plain_user.id) not in ids

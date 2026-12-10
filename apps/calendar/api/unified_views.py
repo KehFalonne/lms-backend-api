@@ -46,19 +46,28 @@ class UnifiedCalendarView(APIView):
         if not date_from or not date_to:
             return error_response("Invalid date format.", status_code=400)
 
-        codes = set(request.user.get_role_codes())
-        is_staff = request.user.is_staff or request.user.is_superuser
-        is_lecturer = bool(codes & {"LECTURER", "TEACHING_ASSISTANT", "HOD", "DEAN"})
+        is_admin = request.user.has_global_role(
+            "SUPER_ADMIN", "UNIVERSITY_ADMIN"
+        )
+        scoped_calendar_roles = request.user.user_roles.filter(
+            scope_type="COURSE",
+            role__role_permissions__permission__code="calendar.manage",
+        )
+        is_lecturer = request.user.has_global_permission_code(
+            "calendar.manage"
+        ) or scoped_calendar_roles.exists()
 
         # Which offerings can this user see?
-        if is_staff:
+        if is_admin:
             offering_ids = None  # all
         elif is_lecturer:
-            offering_ids = list(
-                CourseInstructor.objects.filter(user=request.user).values_list(
-                    "course_offering_id", flat=True
-                )
+            instructor_offerings = CourseInstructor.objects.filter(
+                user=request.user
+            ).values_list("course_offering_id", flat=True)
+            scoped_offerings = scoped_calendar_roles.values_list(
+                "course_offering_id", flat=True
             )
+            offering_ids = set(instructor_offerings) | set(scoped_offerings)
         else:
             offering_ids = list(
                 CourseEnrollment.objects.filter(
@@ -107,7 +116,15 @@ class UnifiedCalendarView(APIView):
                         if ev.course_offering_id
                         else None
                     ),
-                    "canEdit": ev.created_by_id == request.user.id or is_staff,
+                    "canEdit": (
+                        ev.created_by_id == request.user.id
+                        or is_admin
+                        or (
+                            ev.course_offering_id is not None
+                            and ev.course_offering_id in (offering_ids or ())
+                            and is_lecturer
+                        )
+                    ),
                 }
             )
 

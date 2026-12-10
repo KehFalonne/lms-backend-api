@@ -2,9 +2,8 @@ from django.db import transaction
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework import filters, status, viewsets
 from rest_framework.decorators import action
-from rest_framework.permissions import IsAdminUser
 
-from apps.accounts.permissions import IsAuthenticatedAndActive
+from apps.accounts.permissions import HasGlobalPermissionCode, IsAuthenticatedAndActive
 from apps.common.responses import success_response
 from apps.academics.models import AcademicYear, Semester, SemesterStatus
 from apps.academics.serializers import SemesterSerializer
@@ -14,7 +13,16 @@ from apps.audit.services.audit_service import AuditService
 class SemesterViewSet(viewsets.ModelViewSet):
     queryset = Semester.objects.select_related("academic_year").all()
     serializer_class = SemesterSerializer
-    permission_classes = [IsAuthenticatedAndActive]
+    permission_classes = [IsAuthenticatedAndActive, HasGlobalPermissionCode]
+    permission_codes_by_action = {
+        "list": ["academics.view"],
+        "retrieve": ["academics.view"],
+        "create": ["academics.manage"],
+        "update": ["academics.manage"],
+        "partial_update": ["academics.manage"],
+        "destroy": ["academics.manage"],
+        "set_current": ["academics.manage"],
+    }
     filter_backends = [
         DjangoFilterBackend,
         filters.SearchFilter,
@@ -23,17 +31,6 @@ class SemesterViewSet(viewsets.ModelViewSet):
     filterset_fields = ["academic_year", "status", "is_current"]
     search_fields = ["name", "code", "academic_year__name"]
     ordering = ["academic_year__name", "sequence"]
-
-    def get_permissions(self):
-        if self.action in (
-            "create",
-            "update",
-            "partial_update",
-            "destroy",
-            "set_current",
-        ):
-            return [IsAdminUser()]
-        return super().get_permissions()
 
     def list(self, request, *args, **kwargs):
         qs = self.filter_queryset(self.get_queryset())
@@ -104,9 +101,14 @@ class SemesterViewSet(viewsets.ModelViewSet):
                 academic_year=semester.academic_year, is_current=True
             ).values_list("name", flat=True)
         )
-        Semester.objects.filter(
+        # Save each previous semester individually so the audit signal
+        # records the ACTIVE -> COMPLETED flip per entity.
+        for prev in Semester.objects.filter(
             academic_year=semester.academic_year, is_current=True
-        ).update(is_current=False, status=SemesterStatus.COMPLETED)
+        ):
+            prev.is_current = False
+            prev.status = SemesterStatus.COMPLETED
+            prev.save(update_fields=["is_current", "status", "updated_at"])
 
         semester.is_current = True
         semester.status = SemesterStatus.ACTIVE

@@ -1,9 +1,8 @@
 from django.db.models import Count
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework import filters, status, viewsets
-from rest_framework.permissions import IsAdminUser
 
-from apps.accounts.permissions import IsAuthenticatedAndActive
+from apps.accounts.permissions import HasGlobalPermissionCode, IsAuthenticatedAndActive
 from apps.common.responses import success_response
 from apps.university.models import Department, Faculty
 from apps.university.serializers import DepartmentSerializer
@@ -16,7 +15,15 @@ class DepartmentViewSet(viewsets.ModelViewSet):
         .filter(deleted_at__isnull=True)
     )
     serializer_class = DepartmentSerializer
-    permission_classes = [IsAuthenticatedAndActive]
+    permission_classes = [IsAuthenticatedAndActive, HasGlobalPermissionCode]
+    permission_codes_by_action = {
+        "list": ["academics.view"],
+        "retrieve": ["academics.view"],
+        "create": ["academics.manage"],
+        "update": ["academics.manage"],
+        "partial_update": ["academics.manage"],
+        "destroy": ["academics.manage"],
+    }
     filter_backends = [
         DjangoFilterBackend,
         filters.SearchFilter,
@@ -26,11 +33,6 @@ class DepartmentViewSet(viewsets.ModelViewSet):
     search_fields = ["code", "name", "faculty__code", "faculty__name"]
     ordering_fields = ["code", "name", "created_at"]
     ordering = ["faculty__code", "code"]
-
-    def get_permissions(self):
-        if self.action in ("create", "update", "partial_update", "destroy"):
-            return [IsAdminUser()]
-        return super().get_permissions()
 
     def list(self, request, *args, **kwargs):
         qs = self.filter_queryset(self.get_queryset())

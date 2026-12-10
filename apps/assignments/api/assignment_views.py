@@ -18,6 +18,10 @@ class OfferingAssignmentListCreateView(APIView):
 
     serializer_class = AssignmentSerializer
     permission_classes = [IsAuthenticatedAndActive]
+    course_permission_codes_by_method = {
+        "GET": ["assignments.create", "assignments.update", "assignments.delete"],
+        "POST": ["assignments.create"],
+    }
 
     def get_permissions(self):
         if self.request.method == "POST":
@@ -62,6 +66,12 @@ class AssignmentDetailView(APIView):
 
     serializer_class = AssignmentSerializer
     permission_classes = [IsAuthenticatedAndActive]
+    course_permission_codes_by_method = {
+        "GET": ["assignments.update", "assignments.delete"],
+        "PATCH": ["assignments.update"],
+        "PUT": ["assignments.update"],
+        "DELETE": ["assignments.delete"],
+    }
 
     def get_permissions(self):
         if self.request.method in ("PATCH", "PUT", "DELETE"):
@@ -72,7 +82,15 @@ class AssignmentDetailView(APIView):
         return get_object_or_404(Assignment, pk=pk)
 
     def get(self, request, pk):
-        return success_response(data=AssignmentSerializer(self._get(pk)).data)
+        assignment = self._get(pk)
+        if (
+            assignment.status != AssignmentStatus.PUBLISHED
+            and not CanManageCourseContent().has_object_permission(
+                request, self, assignment.course_offering
+            )
+        ):
+            return error_response("Assignment not found.", status_code=404)
+        return success_response(data=AssignmentSerializer(assignment).data)
 
     def patch(self, request, pk):
         a = self._get(pk)
@@ -100,6 +118,7 @@ class AssignmentPublishView(APIView):
 
     serializer_class = AssignmentSerializer
     permission_classes = [IsAuthenticatedAndActive, CanManageCourseContent]
+    required_course_permissions = ["assignments.update"]
 
     def post(self, request, pk):
         a = get_object_or_404(Assignment, pk=pk)
@@ -142,6 +161,7 @@ class AssignmentCloseView(APIView):
 
     serializer_class = AssignmentSerializer
     permission_classes = [IsAuthenticatedAndActive, CanManageCourseContent]
+    required_course_permissions = ["assignments.update"]
 
     def post(self, request, pk):
         a = get_object_or_404(Assignment, pk=pk)

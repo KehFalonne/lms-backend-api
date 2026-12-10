@@ -121,6 +121,12 @@ class ContentItem(models.Model):
         blank=True,
         help_text=_("Placeholder FK to File (Sprint 6)."),
     )
+    thumbnail_file_id = models.UUIDField(
+        _("thumbnail file"),
+        null=True,
+        blank=True,
+        help_text=_("Generated preview image for VIDEO/AUDIO content."),
+    )
 
     position = models.PositiveSmallIntegerField(_("position"), default=1)
     is_required = models.BooleanField(_("required"), default=False)

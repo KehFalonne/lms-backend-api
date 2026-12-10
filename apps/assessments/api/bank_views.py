@@ -24,7 +24,9 @@ from apps.courses.models import CourseOffering
 
 
 def _is_admin(user) -> bool:
-    return bool(user.is_superuser or getattr(user, "is_staff", False))
+    return bool(
+        user.is_superuser or user.has_global_permission_code("questions.manage")
+    )
 
 
 def _bank_for(bank_id, user) -> QuestionBank:

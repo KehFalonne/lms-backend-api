@@ -3,6 +3,7 @@ import uuid
 from django.conf import settings
 from django.db import models
 from django.core.exceptions import ValidationError
+from django.db.models.functions import TruncDate
 from django.utils.translation import gettext_lazy as _
 
 
@@ -46,6 +47,9 @@ class AuditLog(models.Model):
             models.Index(fields=["action", "-created_at"]),
             models.Index(fields=["entity_type", "entity_id"]),
             models.Index(fields=["actor", "-created_at"]),
+            models.Index(
+                TruncDate("created_at"), name="audit_log_created_date_idx"
+            ),
         ]
 
     def save(self, *args, **kwargs):

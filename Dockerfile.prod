@@ -43,7 +43,6 @@ COPY requirements/ ./requirements/
 RUN pip install --upgrade pip \
     && pip install --no-index --find-links=/wheels -r requirements/production.txt \
     && rm -rf /wheels
-
 COPY --chown=appuser:appuser . .
 
 # Collect static into a separate layer for caching

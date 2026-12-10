@@ -95,6 +95,20 @@ class StudentCourseProgress(models.Model):
         decimal_places=2,
         default=0,
     )
+    assessment_average = models.DecimalField(
+        _("assessment average %"),
+        max_digits=5,
+        decimal_places=2,
+        null=True,
+        blank=True,
+    )
+    mastery_percentage = models.DecimalField(
+        _("mastery %"),
+        max_digits=5,
+        decimal_places=2,
+        default=0,
+        help_text=_("Weighted blend: 60% content completion, 40% assessment average."),
+    )
     content_completed = models.PositiveIntegerField(default=0)
     content_total = models.PositiveIntegerField(default=0)
 
@@ -147,6 +161,11 @@ class ContentProgress(models.Model):
         db_index=True,
     )
     progress_percent = models.PositiveSmallIntegerField(default=0)
+    engaged_seconds = models.PositiveIntegerField(
+        _("engaged seconds"),
+        default=0,
+        help_text=_("Accumulated visible-time seconds reported by heartbeats."),
+    )
 
     started_at = models.DateTimeField(null=True, blank=True)
     completed_at = models.DateTimeField(null=True, blank=True)

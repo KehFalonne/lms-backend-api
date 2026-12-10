@@ -14,22 +14,20 @@ from apps.calendar.models import CalendarEvent
 from apps.calendar.serializers import CalendarEventSerializer
 from apps.common.responses import error_response, success_response
 from apps.courses.models import CourseInstructor, CourseOffering
+from apps.courses.permissions import has_course_scope_permission
 
 
 def _can_manage_events(user) -> bool:
-    if user.is_staff or user.is_superuser:
-        return True
-    if user.roles if hasattr(user, "roles") else []:
-        pass
-    codes = set(user.get_role_codes()) if hasattr(user, "get_role_codes") else set()
-    return bool(codes & {"LECTURER", "TEACHING_ASSISTANT", "HOD", "DEAN"})
+    return user.has_global_permission_code("calendar.manage")
 
 
 def _is_instructor_of(user, offering_id) -> bool:
     return CourseInstructor.objects.filter(
         course_offering_id=offering_id,
         user=user,
-    ).exists()
+    ).exists() or has_course_scope_permission(
+        user, offering_id, "calendar.manage"
+    )
 
 
 class CalendarEventListCreateView(APIView):
@@ -57,40 +55,56 @@ class CalendarEventListCreateView(APIView):
             qs = qs.filter(course_offering_id=offering)
 
         # Non-admin non-lecturer users see only events in their courses
-        codes = set(request.user.get_role_codes())
-        if not (request.user.is_staff or request.user.is_superuser):
-            if not (codes & {"LECTURER", "TEACHING_ASSISTANT", "HOD", "DEAN"}):
-                # Student: restrict to their enrolled offerings
-                from apps.courses.models import CourseEnrollment, EnrollmentStatus
-
-                offering_ids = CourseEnrollment.objects.filter(
-                    student=request.user,
-                    status=EnrollmentStatus.ACTIVE,
+        if not request.user.has_global_role("SUPER_ADMIN", "UNIVERSITY_ADMIN"):
+            if request.user.has_global_permission_code("calendar.manage"):
+                instructor_offerings = CourseInstructor.objects.filter(
+                    user=request.user
                 ).values_list("course_offering_id", flat=True)
-                qs = qs.filter(course_offering_id__in=offering_ids)
+                scoped_offerings = request.user.user_roles.filter(
+                    scope_type="COURSE",
+                    role__role_permissions__permission__code="calendar.manage",
+                ).values_list("course_offering_id", flat=True)
+                offering_ids = set(instructor_offerings) | set(scoped_offerings)
+            else:
+                scoped_offerings = request.user.user_roles.filter(
+                    scope_type="COURSE",
+                    role__role_permissions__permission__code="calendar.manage",
+                ).values_list("course_offering_id", flat=True)
+                if scoped_offerings:
+                    offering_ids = set(scoped_offerings)
+                else:
+                    from apps.courses.models import CourseEnrollment, EnrollmentStatus
+
+                    offering_ids = CourseEnrollment.objects.filter(
+                        student=request.user,
+                        status=EnrollmentStatus.ACTIVE,
+                    ).values_list("course_offering_id", flat=True)
+            qs = qs.filter(course_offering_id__in=offering_ids)
 
         return success_response(data=CalendarEventSerializer(qs, many=True).data)
 
     def post(self, request):
-        if not _can_manage_events(request.user):
-            return error_response(
-                "Only lecturers and admins can create calendar events.",
-                status_code=403,
-            )
-
         serializer = CalendarEventSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
 
         offering_id = serializer.validated_data.pop("course_offering_id", None)
 
-        # Validate instructor permission on the offering
-        if offering_id and not (
-            request.user.is_staff
-            or request.user.is_superuser
-            or _is_instructor_of(request.user, offering_id)
+        is_global_admin = request.user.has_global_role(
+            "SUPER_ADMIN", "UNIVERSITY_ADMIN"
+        )
+        can_manage_course_event = (
+            offering_id
+            and request.user.has_course_permission_code(offering_id, "calendar.manage")
+            and _is_instructor_of(request.user, offering_id)
+        )
+        can_manage_personal_event = _can_manage_events(request.user)
+        if not (
+            is_global_admin
+            or can_manage_course_event
+            or (offering_id is None and can_manage_personal_event)
         ):
             return error_response(
-                "You don't have permission to create events for this course.",
+                "You don't have permission to create this calendar event.",
                 status_code=403,
             )
 
@@ -123,13 +137,18 @@ class CalendarEventDetailView(APIView):
         return get_object_or_404(CalendarEvent, pk=pk)
 
     def _can_edit(self, user, event: CalendarEvent) -> bool:
-        if user.is_staff or user.is_superuser:
+        if user.is_superuser or user.has_global_role(
+            "SUPER_ADMIN", "UNIVERSITY_ADMIN"
+        ):
             return True
         if event.created_by_id == user.id:
             return True
-        return _can_manage_events(user) and (
-            event.course_offering_id is None
-            or _is_instructor_of(user, event.course_offering_id)
+        return bool(
+            event.course_offering_id
+            and user.has_course_permission_code(
+                event.course_offering_id, "calendar.manage"
+            )
+            and _is_instructor_of(user, event.course_offering_id)
         )
 
     def patch(self, request, pk):

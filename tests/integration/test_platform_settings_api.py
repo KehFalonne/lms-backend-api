@@ -1,0 +1,266 @@
+from urllib.parse import parse_qs, urlparse
+
+import pytest
+
+from django.contrib.auth import get_user_model
+from rest_framework.exceptions import ValidationError
+from rest_framework.test import APIClient
+
+from apps.files.models import File, FileStatus
+from apps.files.services.file_service import FileService
+from apps.university.models import PlatformSetting, SettingCategory
+from apps.university.services.settings_service import PlatformSettings
+
+pytestmark = pytest.mark.django_db
+
+
+def test_staff_flag_alone_does_not_grant_platform_settings_access():
+    staff_user = get_user_model().objects.create_user(
+        email="settings-staff@x.y",
+        university_id="GU-SETTINGS-STAFF",
+        password="test-password",
+        first_name="Settings",
+        last_name="Staff",
+        is_staff=True,
+    )
+    api = APIClient()
+    api.force_authenticate(user=staff_user)
+
+    assert api.get("/api/v1/settings/").status_code == 403
+    assert api.patch(
+        "/api/v1/settings/", {"settings": []}, format="json"
+    ).status_code == 403
+
+
+def test_public_settings_preserve_setting_keys_and_upload_limit():
+    admin = get_user_model().objects.create_superuser(
+        email="settings-admin@x.y",
+        university_id="GU-SETTINGS-ADMIN",
+        password="test-password",
+        first_name="Settings",
+        last_name="Admin",
+    )
+    api = APIClient()
+    api.force_authenticate(user=admin)
+
+    update_response = api.patch(
+        "/api/v1/settings/",
+        {
+            "settings": [
+                {"key": "security.max_upload_mb", "value": {"mb": 100}},
+                {"key": "feature.grade_appeals", "value": {"enabled": False}},
+            ]
+        },
+        format="json",
+    )
+    assert update_response.status_code == 200
+    assert update_response.json()["data"]["updated"] == [
+        "security.max_upload_mb",
+        "feature.grade_appeals",
+    ]
+
+    public_response = api.get("/api/v1/settings/public/")
+    assert public_response.status_code == 200
+    public_settings = public_response.json()["data"]["settings"]
+    assert isinstance(public_settings, list)
+    settings_by_key = {setting["key"]: setting for setting in public_settings}
+    assert settings_by_key["security.max_upload_mb"]["value"] == {"mb": 100}
+    assert settings_by_key["feature.grade_appeals"]["value"] == {"enabled": False}
+    assert settings_by_key["institution.name"]["value"]["name"] == "GRACIOUS University"
+
+    FileService.validate("large.pdf", 75 * 1024 * 1024)
+    with pytest.raises(ValidationError, match="100 MB"):
+        FileService.validate("too-large.pdf", 101 * 1024 * 1024)
+
+    assert PlatformSetting.objects.get(key="security.max_upload_mb").value == {
+        "mb": 100
+    }
+
+    anonymous_response = APIClient().get("/api/v1/settings/public/")
+    assert anonymous_response.status_code == 200
+    anonymous_keys = {
+        setting["key"] for setting in anonymous_response.json()["data"]["settings"]
+    }
+    assert "institution.name" in anonymous_keys
+
+
+def test_unknown_settings_are_hidden_and_rejected_without_partial_updates():
+    admin = get_user_model().objects.create_superuser(
+        email="settings-legacy-admin@x.y",
+        university_id="GU-SETTINGS-LEGACY",
+        password="test-password",
+        first_name="Settings",
+        last_name="Admin",
+    )
+    api = APIClient()
+    api.force_authenticate(user=admin)
+
+    PlatformSetting.objects.create(
+        key="feature.discussion_categories",
+        category=SettingCategory.FEATURE,
+        label="Discussion categories",
+        value={"enabled": True},
+        is_public=True,
+    )
+    PlatformSettings.set("security.max_upload_mb", {"mb": 75})
+
+    settings_response = api.get("/api/v1/settings/")
+    assert settings_response.status_code == 200
+    settings = settings_response.json()["data"]["settings"]
+    assert all(setting["key"] != "feature.discussion_categories" for setting in settings)
+
+    update_response = api.patch(
+        "/api/v1/settings/",
+        {
+            "settings": [
+                {"key": "security.max_upload_mb", "value": {"mb": 125}},
+                {
+                    "key": "feature.discussion_categories",
+                    "value": {"enabled": False},
+                },
+            ]
+        },
+        format="json",
+    )
+    assert update_response.status_code == 400
+    assert PlatformSettings.get("security.max_upload_mb") == {"mb": 75}
+
+    invalid_value_response = api.patch(
+        "/api/v1/settings/",
+        {"settings": [{"key": "security.max_upload_mb", "value": {"mb": 0}}]},
+        format="json",
+    )
+    assert invalid_value_response.status_code == 400
+    assert PlatformSettings.get("security.max_upload_mb") == {"mb": 75}
+
+
+def test_sidebar_brand_settings_are_editable_and_public():
+    admin = get_user_model().objects.create_superuser(
+        email="settings-brand-admin@x.y",
+        university_id="GU-SETTINGS-BRAND",
+        password="test-password",
+        first_name="Brand",
+        last_name="Admin",
+    )
+    api = APIClient()
+    api.force_authenticate(user=admin)
+
+    update_response = api.patch(
+        "/api/v1/settings/",
+        {
+            "settings": [
+                {
+                    "key": "institution.product_name",
+                    "value": {"name": "Campus Portal"},
+                },
+                {
+                    "key": "institution.session_label",
+                    "value": {"label": "Protected workspace"},
+                },
+            ]
+        },
+        format="json",
+    )
+
+    assert update_response.status_code == 200
+    settings_response = APIClient().get("/api/v1/settings/public/")
+    public_settings = {
+        setting["key"]: setting["value"]
+        for setting in settings_response.json()["data"]["settings"]
+    }
+    assert public_settings["institution.product_name"] == {"name": "Campus Portal"}
+    assert public_settings["institution.session_label"] == {
+        "label": "Protected workspace"
+    }
+
+    too_long_response = api.patch(
+        "/api/v1/settings/",
+        {
+            "settings": [
+                {
+                    "key": "institution.product_name",
+                    "value": {"name": "x" * 101},
+                }
+            ]
+        },
+        format="json",
+    )
+    assert too_long_response.status_code == 400
+
+
+def test_institution_logo_requires_admin_uploaded_image_and_is_public():
+    user_model = get_user_model()
+    admin = user_model.objects.create_superuser(
+        email="logo-admin@x.y",
+        university_id="GU-LOGO-ADMIN",
+        password="test-password",
+        first_name="Logo",
+        last_name="Admin",
+    )
+    other_admin = user_model.objects.create_superuser(
+        email="logo-other-admin@x.y",
+        university_id="GU-LOGO-OTHER",
+        password="test-password",
+        first_name="Other",
+        last_name="Admin",
+    )
+    logo = File.objects.create(
+        original_name="school-logo.png",
+        storage_key="uploads/school-logo.png",
+        mime_type="image/png",
+        extension="png",
+        size_bytes=1024,
+        status=FileStatus.READY,
+        uploaded_by=admin,
+    )
+    another_logo = File.objects.create(
+        original_name="other-school-logo.png",
+        storage_key="uploads/other-school-logo.png",
+        mime_type="image/png",
+        extension="png",
+        size_bytes=1024,
+        status=FileStatus.READY,
+        uploaded_by=other_admin,
+    )
+    api = APIClient()
+    api.force_authenticate(user=admin)
+
+    update_response = api.patch(
+        "/api/v1/settings/",
+        {
+            "settings": [
+                {
+                    "key": "institution.logo",
+                    "value": {"fileId": str(logo.id)},
+                }
+            ]
+        },
+        format="json",
+    )
+    assert update_response.status_code == 200
+
+    public_response = APIClient().get("/api/v1/settings/public/")
+    public_logo = next(
+        setting
+        for setting in public_response.json()["data"]["settings"]
+        if setting["key"] == "institution.logo"
+    )
+    assert public_logo["value"] == {"fileId": str(logo.id)}
+    parsed_url = urlparse(public_logo["url"])
+    assert parsed_url.path == "/api/v1/files/local-download/"
+    assert parse_qs(parsed_url.query)["key"] == [logo.storage_key]
+    assert parse_qs(parsed_url.query)["sig"]
+
+    rejected_response = api.patch(
+        "/api/v1/settings/",
+        {
+            "settings": [
+                {
+                    "key": "institution.logo",
+                    "value": {"fileId": str(another_logo.id)},
+                }
+            ]
+        },
+        format="json",
+    )
+    assert rejected_response.status_code == 400

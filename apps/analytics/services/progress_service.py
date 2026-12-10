@@ -4,7 +4,7 @@ Recomputes StudentCourseProgress from ContentProgress.
 
 from decimal import Decimal
 
-from django.db.models import Count, Q
+from django.db.models import Avg, Count, Q
 
 from apps.analytics.models import ContentProgress, StudentCourseProgress
 from apps.content.models import ContentItem, CourseModule
@@ -40,11 +40,38 @@ class ProgressService:
             else Decimal("0")
         )
 
+        # Assessment performance join — average of graded attempt percentages
+        # across this offering's assessments.
+        from apps.assessments.models import AssessmentAttempt
+
+        graded_statuses = ("GRADED", "AUTO_GRADED")
+        attempt_avg = (
+            AssessmentAttempt.objects.filter(
+                student=student,
+                assessment__course_offering_id=course_offering_id,
+                status__in=graded_statuses,
+                percentage__isnull=False,
+            ).aggregate(avg=Avg("percentage"))["avg"]
+        )
+        assessment_avg = (
+            Decimal(str(attempt_avg)).quantize(Decimal("0.01"))
+            if attempt_avg is not None
+            else None
+        )
+        if assessment_avg is not None:
+            mastery = (pct * Decimal("0.6") + assessment_avg * Decimal("0.4")).quantize(
+                Decimal("0.01")
+            )
+        else:
+            mastery = pct
+
         progress, _ = StudentCourseProgress.objects.update_or_create(
             student=student,
             course_offering_id=course_offering_id,
             defaults={
                 "progress_percentage": pct,
+                "assessment_average": assessment_avg,
+                "mastery_percentage": mastery,
                 "content_completed": completed,
                 "content_total": total,
             },

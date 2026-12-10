@@ -119,15 +119,25 @@ class AuditLogFacetsView(APIView):
     def get(self, request):
         facets = cache.get("audit_log_facets")
         if facets is None:
+            # Historical rows have inconsistent casing/whitespace — collapse
+            # case-insensitive duplicates and keep the most frequent spelling.
+            from collections import Counter, defaultdict
+
+            counts = Counter(
+                AuditLog.objects.exclude(entity_type="")
+                .values_list("entity_type", flat=True)
+            )
+            groups: dict[str, list[tuple[str, int]]] = defaultdict(list)
+            for raw, n in counts.items():
+                groups[" ".join(raw.split()).lower()].append((raw, n))
+            canonical = sorted(
+                max(variants, key=lambda vn: vn[1])[0] for variants in groups.values()
+            )
             facets = {
                 "actions": sorted(
                     AuditLog.objects.values_list("action", flat=True).distinct()
                 ),
-                "entityTypes": sorted(
-                    AuditLog.objects.exclude(entity_type="")
-                    .values_list("entity_type", flat=True)
-                    .distinct()
-                ),
+                "entityTypes": canonical,
             }
             cache.set("audit_log_facets", facets, timeout=300)
         return success_response(data=facets)

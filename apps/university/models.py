@@ -189,3 +189,49 @@ class Programme(models.Model):
     def clean(self):
         if self.duration_years is not None and self.duration_years <= 0:
             raise ValidationError({"duration_years": _("Must be greater than 0.")})
+
+
+# ──────────────────────────────────────────────────────────────────────
+# Platform settings (admin-configurable features & policies)
+# ──────────────────────────────────────────────────────────────────────
+class SettingCategory(models.TextChoices):
+    FEATURE = "FEATURE", _("Feature flags")
+    INSTITUTION = "INSTITUTION", _("Institution profile")
+    SECURITY = "SECURITY", _("Security & policies")
+
+
+class PlatformSetting(models.Model):
+    """Admin-editable platform configuration, cached for fast reads."""
+
+    CATEGORY_CHOICES = SettingCategory.choices
+
+    key = models.SlugField(_("key"), max_length=80, unique=True, db_index=True)
+    category = models.CharField(
+        _("category"), max_length=20, choices=CATEGORY_CHOICES, db_index=True
+    )
+    value = models.JSONField(_("value"), default=dict)
+    label = models.CharField(_("label"), max_length=200, blank=True)
+    description = models.TextField(_("description"), blank=True)
+    is_public = models.BooleanField(
+        _("public"),
+        default=False,
+        help_text=_("Expose this setting to non-admin clients (e.g. feature flags)."),
+    )
+    updated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="platform_settings_updated",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = _("platform setting")
+        verbose_name_plural = _("platform settings")
+        ordering = ["category", "key"]
+        indexes = [models.Index(fields=["category", "key"])]
+
+    def __str__(self) -> str:
+        return f"{self.category}:{self.key}"

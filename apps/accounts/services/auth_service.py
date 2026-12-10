@@ -37,6 +37,29 @@ class AuthService:
         return hashlib.sha256(token.encode()).hexdigest()
 
     @staticmethod
+    def record_failed_login(
+        *, identifier: str, reason: str, ip_address=None, user_agent: str = ""
+    ) -> None:
+        """
+        Record a rejected login attempt.
+
+        Called from the view AFTER `login()` raised — the audit write must
+        live outside the rolled-back atomic block, otherwise it disappears
+        along with the failed login itself.
+        """
+        user = get_user_by_identifier(identifier)
+        AuditService.record(
+            action="AUTH_LOGIN_FAILED",
+            actor=user,
+            entity_type="User",
+            entity_id=user.id if user else None,
+            ip_address=ip_address,
+            user_agent=(user_agent or "")[:500],
+            metadata={"reason": reason}
+            | ({} if user else {"identifier": (identifier or "")[:150]}),
+        )
+
+    @staticmethod
     @transaction.atomic
     def login(
         *,
@@ -91,7 +114,8 @@ class AuthService:
             actor=user,
             entity_type="User",
             entity_id=user.id,
-            metadata={"ip_address": ip_address, "user_agent": user_agent[:500]},
+            ip_address=ip_address,
+            user_agent=user_agent[:500] if user_agent else "",
         )
 
         return {

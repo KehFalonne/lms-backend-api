@@ -206,6 +206,7 @@ class ContentItemSerializer(serializers.ModelSerializer):
             "chapters",
             "attachment_ids",
             "file_id",
+            "thumbnail_file_id",
             "file_name",
             "file_size_bytes",
             "file_mime_type",

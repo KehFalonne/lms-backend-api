@@ -13,6 +13,7 @@ from apps.courses.models import (
     EnrollmentStatus,
     OfferingStatus,
 )
+from apps.courses.models import CourseInstructor
 from apps.courses.serializers import (
     BulkEnrollSerializer,
     CourseEnrollmentSerializer,
@@ -37,6 +38,20 @@ def _notify_instructors(*, offering, title: str, message: str, enrollment=None, 
     )
 
 
+def _has_course_permission(user, offering, *codes):
+    if user.is_superuser or user.has_global_permission_code(*codes):
+        return True
+    return user.user_roles.filter(
+        scope_type="COURSE",
+        course_offering_id=offering.id,
+        role__role_permissions__permission__code__in=codes,
+    ).exists()
+
+
+def _can_manage_enrollments(user, offering):
+    return _has_course_permission(user, offering, "enrollments.manage")
+
+
 class OfferingEnrollmentListCreateView(APIView):
     """
     GET  /api/v1/course-offerings/{offering_id}/enrollments/
@@ -49,17 +64,24 @@ class OfferingEnrollmentListCreateView(APIView):
     def get(self, request, offering_id):
         offering = get_object_or_404(CourseOffering, pk=offering_id)
 
-        # Staff, superusers, and instructors of this offering see all enrollments.
-        # Everyone else (students) sees only their own.
-        from apps.courses.models import CourseInstructor
-
-        is_staff_user = request.user.is_staff or request.user.is_superuser
         is_instructor = CourseInstructor.objects.filter(
             course_offering=offering,
             user=request.user,
         ).exists()
+        can_view_all = (
+            _has_course_permission(request.user, offering, "enrollments.view")
+            and (
+                request.user.has_global_permission_code("enrollments.view")
+                or is_instructor
+                or request.user.user_roles.filter(
+                    scope_type="COURSE",
+                    course_offering_id=offering.id,
+                    role__role_permissions__permission__code="enrollments.view",
+                ).exists()
+            )
+        )
 
-        if is_staff_user or is_instructor:
+        if can_view_all:
             qs = offering.enrollments.select_related("student").order_by(
                 "student__last_name", "student__first_name"
             )
@@ -70,10 +92,12 @@ class OfferingEnrollmentListCreateView(APIView):
 
     @transaction.atomic
     def post(self, request, offering_id):
-        if not request.user.is_staff and not request.user.is_superuser:
-            return error_response("Only staff can enroll students.", status_code=403)
-
         offering = get_object_or_404(CourseOffering, pk=offering_id)
+        if not _can_manage_enrollments(request.user, offering):
+            return error_response(
+                "You do not have permission to manage enrollments.",
+                status_code=403,
+            )
 
         if offering.status not in (OfferingStatus.ACTIVE, OfferingStatus.DRAFT):
             return error_response(
@@ -137,12 +161,12 @@ class StudentEnrollmentRequestView(APIView):
             pk=offering_id,
         )
         student_profile = getattr(request.user, "student_profile", None)
-        if not (request.user.is_staff or request.user.is_superuser):
-            if student_profile is None:
-                return error_response(
-                    "A student profile is required to request enrollment.",
-                    status_code=403,
-                )
+        if student_profile is None:
+            return error_response(
+                "A student profile is required to request enrollment.",
+                status_code=403,
+            )
+        else:
             eligible_programmes = offering.eligible_programmes.filter(
                 pk=student_profile.programme_id
             ).exists()
@@ -179,7 +203,8 @@ class StudentEnrollmentRequestView(APIView):
                 return error_response("You are already enrolled in this course.", status_code=409)
             enrollment.status = EnrollmentStatus.ACTIVE
             enrollment.withdrawn_at = None
-            enrollment.save(update_fields=["status", "withdrawn_at", "updated_at"])
+            enrollment.save(
+                update_fields=["status", "withdrawn_at", "updated_at"])
 
         message = (
             f"{request.user.get_full_name() or request.user.email} was automatically "
@@ -190,12 +215,12 @@ class StudentEnrollmentRequestView(APIView):
             offering=offering,
             enrollment=enrollment,
             student=request.user,
-            title="Enrollment auto-approved",
+            title="Enrollment approved",
             message=message,
         )
         NotificationService.notify_admins(
             type="ENROLLMENT",
-            title="Enrollment auto-approved",
+            title="Enrollment approved",
             message=message,
             entity_type="enrollment",
             entity_id=enrollment.id,
@@ -219,14 +244,17 @@ class EnrollmentDecisionView(APIView):
 
     @transaction.atomic
     def patch(self, request, offering_id, student_id):
-        if not request.user.is_staff and not request.user.is_superuser:
-            return error_response("Only staff can approve enrollment requests.", status_code=403)
-        decision = request.data.get("status")
-        if decision not in {EnrollmentStatus.ACTIVE, EnrollmentStatus.WITHDRAWN}:
-            return error_response("Status must be ACTIVE or WITHDRAWN.", status_code=400)
         offering = get_object_or_404(
             CourseOffering.objects.select_for_update(), pk=offering_id
         )
+        if not _can_manage_enrollments(request.user, offering):
+            return error_response(
+                "You do not have permission to manage enrollments.",
+                status_code=403,
+            )
+        decision = request.data.get("status")
+        if decision not in {EnrollmentStatus.ACTIVE, EnrollmentStatus.WITHDRAWN}:
+            return error_response("Status must be ACTIVE or WITHDRAWN.", status_code=400)
         enrollment = get_object_or_404(
             CourseEnrollment, course_offering=offering, student_id=student_id
         )
@@ -234,7 +262,8 @@ class EnrollmentDecisionView(APIView):
             if offering.is_full:
                 return error_response("Course is at full capacity.", status_code=409)
         enrollment.status = decision
-        enrollment.withdrawn_at = timezone.now() if decision == EnrollmentStatus.WITHDRAWN else None
+        enrollment.withdrawn_at = timezone.now(
+        ) if decision == EnrollmentStatus.WITHDRAWN else None
         enrollment.save(update_fields=["status", "withdrawn_at", "updated_at"])
         if decision == EnrollmentStatus.ACTIVE:
             _notify_instructors(
@@ -263,16 +292,19 @@ class OfferingBulkEnrollView(APIView):
 
     @transaction.atomic
     def post(self, request, offering_id):
-        if not request.user.is_staff and not request.user.is_superuser:
-            return error_response("Only staff can bulk enroll.", status_code=403)
-
         offering = CourseOffering.objects.select_for_update().get(pk=offering_id)
+        if not _can_manage_enrollments(request.user, offering):
+            return error_response(
+                "You do not have permission to manage enrollments.",
+                status_code=403,
+            )
 
         serializer = BulkEnrollSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         student_ids = serializer.validated_data["student_ids"]
 
-        existing = set(offering.enrollments.values_list("student_id", flat=True))
+        existing = set(offering.enrollments.values_list(
+            "student_id", flat=True))
         to_create_ids = [sid for sid in student_ids if sid not in existing]
 
         # Capacity guard
@@ -283,17 +315,19 @@ class OfferingBulkEnrollView(APIView):
                 status_code=409,
             )
 
-        students = list(User.objects.filter(pk__in=to_create_ids, is_active=True))
+        students = list(User.objects.filter(
+            pk__in=to_create_ids, is_active=True))
         created = []
         for student in students:
+            # Individual create (not bulk_create) so the audit signal fires
+            # for every enrollment.
             created.append(
-                CourseEnrollment(
+                CourseEnrollment.objects.create(
                     course_offering=offering,
                     student=student,
                     status=EnrollmentStatus.ACTIVE,
                 )
             )
-        CourseEnrollment.objects.bulk_create(created)
 
         if created:
             _notify_instructors(
@@ -324,14 +358,18 @@ class EnrollmentDeleteView(APIView):
     permission_classes = [IsAuthenticatedAndActive]
 
     def delete(self, request, offering_id, student_id):
-        if not request.user.is_staff and not request.user.is_superuser:
-            return error_response("Only staff can remove enrollments.", status_code=403)
-
         enrollment = get_object_or_404(
             CourseEnrollment,
             course_offering_id=offering_id,
             student_id=student_id,
         )
+        if not _can_manage_enrollments(
+            request.user, enrollment.course_offering
+        ):
+            return error_response(
+                "You do not have permission to manage enrollments.",
+                status_code=403,
+            )
         enrollment.delete()
         return success_response(message="Enrollment removed.")
 

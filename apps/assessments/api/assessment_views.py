@@ -19,32 +19,46 @@ from apps.assessments.serializers import (
     AssessmentSerializer,
 )
 from apps.common.responses import error_response, success_response
-from apps.courses.models import CourseInstructor, CourseOffering
+from apps.courses.models import CourseOffering
 from apps.courses.permissions import CanManageCourseContent
 
 
 def _is_administrator(user):
-    return user.is_superuser or user.has_role(
-        "SUPER_ADMIN",
-        "UNIVERSITY_ADMIN",
-        "FACULTY_ADMIN",
-        "DEPARTMENT_ADMIN",
+    return user.is_superuser or user.has_global_role(
+        "SUPER_ADMIN", "UNIVERSITY_ADMIN"
     )
 
 
-def _can_manage(user, offering) -> bool:
-    return (
-        user.is_superuser
-        or getattr(user, "is_staff", False)
-        or CourseInstructor.objects.filter(
-            course_offering=offering, user=user, can_manage_content=True
-        ).exists()
+def _can_manage(request, offering, view) -> bool:
+    return CanManageCourseContent().has_object_permission(request, view, offering)
+
+
+def _is_ca_assessment(a) -> bool:
+    """True when any CA-exam workflow feature is configured on the assessment."""
+    return bool(
+        a.is_code_gated
+        or a.ca_invigilator_id
+        or a.ca_opens_at
+        or a.ca_last_entry_at
+        or a.serve_question_count
+        or a.randomize_question_order
+        or a.proctoring_enabled
+        or a.proctoring_max_violations
+        or a.proctoring_mode != "LOGGING"
+        or a.proctoring_enforcement != "REVIEW_ONLY"
     )
 
 
-def _can_publish(user) -> bool:
-    """Admins and staff may publish; lecturers only create and edit drafts."""
-    return _is_administrator(user) or getattr(user, "is_staff", False)
+def _can_publish(request, assessment, view) -> bool:
+    if _is_ca_assessment(assessment) and not _is_administrator(request.user):
+        return False
+    if _is_administrator(request.user):
+        return True
+    if assessment.created_by_id != request.user.id:
+        return False
+    return CanManageCourseContent().has_object_permission(
+        request, view, assessment.course_offering
+    )
 
 
 CA_CONFIG_FIELDS = {
@@ -60,7 +74,7 @@ CA_CONFIG_FIELDS = {
 
 
 def _reject_ca_fields_for(user, validated_data) -> bool:
-    if _can_publish(user):
+    if _is_administrator(user):
         return False
     return CA_CONFIG_FIELDS & set(validated_data)
 
@@ -70,6 +84,15 @@ class OfferingAssessmentListCreateView(APIView):
 
     serializer_class = AssessmentSerializer
     permission_classes = [IsAuthenticatedAndActive]
+    course_permission_codes_by_method = {
+        "GET": [
+            "assessments.create",
+            "assessments.update",
+            "assessments.delete",
+            "assessments.publish",
+        ],
+        "POST": ["assessments.create"],
+    }
 
     def get_permissions(self):
         if self.request.method == "POST":
@@ -79,7 +102,7 @@ class OfferingAssessmentListCreateView(APIView):
     def get(self, request, offering_id):
         offering = get_object_or_404(CourseOffering, pk=offering_id)
         qs = offering.assessments.all()
-        if not _can_manage(request.user, offering):
+        if not _can_manage(request, offering, self):
             qs = qs.filter(status=AssessmentStatus.PUBLISHED)
         return success_response(data=AssessmentListSerializer(qs, many=True).data)
 
@@ -119,6 +142,17 @@ class AssessmentDetailView(APIView):
 
     serializer_class = AssessmentSerializer
     permission_classes = [IsAuthenticatedAndActive]
+    course_permission_codes_by_method = {
+        "GET": [
+            "assessments.create",
+            "assessments.update",
+            "assessments.delete",
+            "assessments.publish",
+        ],
+        "PATCH": ["assessments.update"],
+        "PUT": ["assessments.update"],
+        "DELETE": ["assessments.delete"],
+    }
 
     def get_permissions(self):
         if self.request.method in ("PATCH", "PUT", "DELETE"):
@@ -130,8 +164,12 @@ class AssessmentDetailView(APIView):
 
     def get(self, request, pk):
         a = self._get(pk)
-        # Students get a different shape; anyone who manages the offering gets the full one.
-        if not _can_manage(request.user, a.course_offering):
+        if (
+            a.status != AssessmentStatus.PUBLISHED
+            and not _can_manage(request, a.course_offering, self)
+        ):
+            return error_response("Assessment not found.", status_code=404)
+        if not _can_manage(request, a.course_offering, self):
             return success_response(
                 data=AssessmentDetailStudentSerializer(
                     a, context={"request": request}
@@ -167,18 +205,20 @@ class AssessmentDetailView(APIView):
 
 
 class AssessmentPublishView(APIView):
-    """POST /api/v1/assessments/{id}/publish/ — admins and staff only."""
+    """POST /api/v1/assessments/{id}/publish/ — admins, staff, or the creator."""
 
     serializer_class = AssessmentSerializer
-    permission_classes = [IsAuthenticatedAndActive]
+    permission_classes = [IsAuthenticatedAndActive, CanManageCourseContent]
+    required_course_permissions = ["assessments.publish"]
 
     def post(self, request, pk):
         a = get_object_or_404(Assessment, pk=pk)
-        if not _can_publish(request.user):
+        if not _can_publish(request, a, self):
             return error_response(
-                "Only administrators and staff may publish assessments.",
+                "You cannot publish this assessment.",
                 status_code=403,
             )
+        self.check_object_permissions(request, a.course_offering)
         if not a.assessment_questions.exists():
             return error_response(
                 "Cannot publish an assessment with no questions.", status_code=400
@@ -219,6 +259,7 @@ class AssessmentCloseView(APIView):
 
     serializer_class = AssessmentSerializer
     permission_classes = [IsAuthenticatedAndActive, CanManageCourseContent]
+    required_course_permissions = ["assessments.update"]
 
     def post(self, request, pk):
         a = get_object_or_404(Assessment, pk=pk)
@@ -233,6 +274,15 @@ class AssessmentQuestionListCreateView(APIView):
 
     serializer_class = AssessmentQuestionSerializer
     permission_classes = [IsAuthenticatedAndActive]
+    course_permission_codes_by_method = {
+        "GET": [
+            "assessments.create",
+            "assessments.update",
+            "assessments.delete",
+            "assessments.publish",
+        ],
+        "POST": ["assessments.update"],
+    }
 
     def get_permissions(self):
         if self.request.method == "POST":
@@ -241,10 +291,9 @@ class AssessmentQuestionListCreateView(APIView):
 
     def get(self, request, assessment_id):
         a = get_object_or_404(Assessment, pk=assessment_id)
-        is_staff = request.user.is_staff or request.user.is_superuser
         qs = a.assessment_questions.select_related("question").all()
 
-        if is_staff:
+        if _can_manage(request, a.course_offering, self):
             return success_response(
                 data=AssessmentQuestionSerializer(qs, many=True).data
             )
@@ -355,6 +404,7 @@ class AssessmentQuestionDetailView(APIView):
 
     serializer_class = AssessmentQuestionSerializer
     permission_classes = [IsAuthenticatedAndActive, CanManageCourseContent]
+    required_course_permissions = ["assessments.update"]
 
     def _get(self, assessment_id, aq_id):
         return get_object_or_404(

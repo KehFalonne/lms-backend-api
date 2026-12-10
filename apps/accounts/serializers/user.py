@@ -230,6 +230,12 @@ class UserCreateSerializer(serializers.ModelSerializer):
         elif profile_type == "staff":
             from apps.accounts.models import StaffProfile
 
+            # Staff-profile users are university employees — set is_staff
+            # so the frontend Staff workspace is available immediately.
+            if not user.is_staff:
+                user.is_staff = True
+                user.save(update_fields=["is_staff", "updated_at"])
+
             StaffProfile.objects.create(
                 user=user,
                 staff_number=staff_number,
@@ -395,6 +401,11 @@ class UserUpdateSerializer(serializers.ModelSerializer):
                 instance.student_profile.delete()
             if hasattr(instance, "staff_profile"):
                 instance.staff_profile.delete()
+            # Sync is_staff: without a profile, only keep it if the user
+            # still holds staff-qualifying RBAC roles.
+            from apps.accounts.services.rbac_service import _sync_staff_flag
+
+            _sync_staff_flag(instance)
         elif profile_type == "student" or (
             profile_type is None and hasattr(instance, "student_profile")
         ):
@@ -420,6 +431,11 @@ class UserUpdateSerializer(serializers.ModelSerializer):
             if admission_date is not None:
                 profile.admission_date = admission_date
             profile.save()
+            # Switching to student — sync is_staff since staff profile was removed.
+            if profile_type == "student":
+                from apps.accounts.services.rbac_service import _sync_staff_flag
+
+                _sync_staff_flag(instance)
         elif profile_type == "staff" or (
             profile_type is None and hasattr(instance, "staff_profile")
         ):
@@ -435,6 +451,10 @@ class UserUpdateSerializer(serializers.ModelSerializer):
             if job_title is not None:
                 profile.job_title = job_title
             profile.save()
+            # Ensure is_staff is set for staff-profile users.
+            if profile_type == "staff" and not instance.is_staff:
+                instance.is_staff = True
+                instance.save(update_fields=["is_staff", "updated_at"])
 
         return instance
 

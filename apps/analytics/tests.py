@@ -144,7 +144,7 @@ class ContentProgressGradingIsolationTests(TestCase):
         response = self.put_progress(
             self.optional_video,
             status="COMPLETED",
-            progressPercent=1,
+            progressPercent=50,
         )
 
         self.assertEqual(response.status_code, 200)
@@ -152,8 +152,22 @@ class ContentProgressGradingIsolationTests(TestCase):
             student=self.student, content_item=self.optional_video
         )
         self.assertEqual(progress.status, "COMPLETED")
-        self.assertEqual(progress.progress_percent, 1)
+        self.assertEqual(progress.progress_percent, 50)
         self.assertEqual(Grade.objects.count(), 0)
+
+    def test_optional_video_cannot_complete_below_fifty_percent(self):
+        response = self.put_progress(
+            self.optional_video,
+            status="COMPLETED",
+            progressPercent=49,
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(
+            ContentProgress.objects.filter(
+                student=self.student, content_item=self.optional_video
+            ).exists()
+        )
 
 
 class CourseAnalyticsViewTests(TestCase):

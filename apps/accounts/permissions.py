@@ -67,12 +67,63 @@ class HasPermissionCode(BasePermission):
     message = "You do not have the required permission."
 
     def has_permission(self, request, view):
-        required = getattr(view, "required_permissions", None)
-        if not required:
-            return True
-        if not request.user or not request.user.is_authenticated:
+        user = request.user
+        if not user or not user.is_authenticated:
             return False
-        return request.user.has_permission_code(*required)
+
+        if user.is_superuser:
+            return True
+
+        required = None
+        action = getattr(view, "action", None)
+        action_permissions = getattr(view, "permission_codes_by_action", {})
+        if action and action in action_permissions:
+            configured = action_permissions[action]
+            required = (
+                configured.get(request.method.upper())
+                if isinstance(configured, dict)
+                else configured
+            )
+        if required is None:
+            method_permissions = getattr(view, "permission_codes_by_method", {})
+            required = method_permissions.get(request.method.upper())
+        if required is None:
+            required = getattr(view, "required_permissions", None)
+        if not required:
+            return False
+        return user.has_permission_code(*required)
+
+
+class HasGlobalPermissionCode(HasPermissionCode):
+    """Require the permission through a GLOBAL role assignment."""
+
+    def has_permission(self, request, view):
+        user = request.user
+        if not user or not user.is_authenticated:
+            return False
+        if user.is_superuser:
+            return True
+
+        required = self._required_codes(request, view)
+        return bool(required and user.has_global_permission_code(*required))
+
+    @staticmethod
+    def _required_codes(request, view):
+        action = getattr(view, "action", None)
+        action_permissions = getattr(view, "permission_codes_by_action", {})
+        if action and action in action_permissions:
+            configured = action_permissions[action]
+            required = (
+                configured.get(request.method.upper())
+                if isinstance(configured, dict)
+                else configured
+            )
+            if required is not None:
+                return required
+        method_permissions = getattr(view, "permission_codes_by_method", {})
+        if request.method.upper() in method_permissions:
+            return method_permissions[request.method.upper()]
+        return getattr(view, "required_permissions", None)
 
 
 # ──────────────────────────────────────────────────────────────────────
@@ -217,7 +268,9 @@ class CanGradeCourse(BasePermission):
             .filter(scope_type=RoleScope.COURSE, course_offering_id=course_offering_id)
             .exists()
         )
-        return has_course_scope and user.has_permission_code("grades.manage")
+        return has_course_scope and user.has_course_permission_code(
+            course_offering_id, "grades.manage"
+        )
 
 
 class IsEnrolledStudent(BasePermission):

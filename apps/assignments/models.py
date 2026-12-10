@@ -87,6 +87,11 @@ class Assignment(models.Model):
         default=SubmissionType.FILE_UPLOAD,
     )
     max_attempts = models.PositiveSmallIntegerField(_("max attempts"), default=1)
+    peer_review_enabled = models.BooleanField(
+        _("peer review enabled"),
+        default=False,
+        help_text=_("Allow anonymous peer feedback after the submission deadline."),
+    )
 
     status = models.CharField(
         _("status"),
@@ -314,3 +319,41 @@ class Feedback(models.Model):
         verbose_name = _("feedback")
         verbose_name_plural = _("feedback")
         ordering = ["created_at"]
+
+
+class PeerReview(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    assignment = models.ForeignKey(
+        Assignment,
+        on_delete=models.CASCADE,
+        related_name="peer_reviews",
+    )
+    submission = models.ForeignKey(
+        AssignmentSubmission,
+        on_delete=models.CASCADE,
+        related_name="peer_reviews_received",
+    )
+    reviewer = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="peer_reviews_authored",
+    )
+    feedback = models.TextField(_("feedback"), blank=True)
+    submitted_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = _("peer review")
+        verbose_name_plural = _("peer reviews")
+        ordering = ["created_at"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["assignment", "submission", "reviewer"],
+                name="uniq_peer_review_assignment_submission_reviewer",
+            ),
+        ]
+        indexes = [
+            models.Index(fields=["assignment", "reviewer"]),
+            models.Index(fields=["submission", "submitted_at"]),
+        ]

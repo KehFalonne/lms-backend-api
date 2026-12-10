@@ -13,6 +13,7 @@ from apps.courses.models import (
     CourseOffering,
     EnrollmentStatus,
 )
+from apps.courses.permissions import has_course_scope_permission
 from apps.grading.models import Grade, GradeItem
 
 
@@ -25,12 +26,21 @@ class GradebookView(APIView):
     def get(self, request, offering_id):
         offering = get_object_or_404(CourseOffering, pk=offering_id)
 
-        # Only instructors (or admin) can fetch the gradebook
+        # Only a permitted course instructor or scoped role may read grades.
         is_instructor = CourseInstructor.objects.filter(
             course_offering=offering,
             user=request.user,
         ).exists()
-        if not is_instructor and not request.user.is_staff:
+        is_global_admin = request.user.has_global_role(
+            "SUPER_ADMIN", "UNIVERSITY_ADMIN"
+        )
+        has_scoped_permission = has_course_scope_permission(
+            request.user, offering.id, "grades.view", "grades.manage"
+        )
+        has_instructor_permission = (
+            is_instructor and request.user.has_global_permission_code("grades.view")
+        )
+        if not (is_global_admin or has_scoped_permission or has_instructor_permission):
             return error_response(
                 "You are not an instructor for this course.",
                 status_code=403,

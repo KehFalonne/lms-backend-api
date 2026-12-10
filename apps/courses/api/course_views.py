@@ -4,9 +4,8 @@ from django.db.models import Count
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework import filters, status, viewsets
 from rest_framework.decorators import action
-from rest_framework.permissions import IsAdminUser
 
-from apps.accounts.permissions import IsAuthenticatedAndActive
+from apps.accounts.permissions import HasGlobalPermissionCode, IsAuthenticatedAndActive
 from apps.common.responses import success_response
 from apps.courses.models import Course, CoursePrerequisite
 from apps.courses.serializers import CoursePrerequisiteSerializer, CourseSerializer
@@ -20,7 +19,20 @@ class CourseViewSet(viewsets.ModelViewSet):
         .filter(deleted_at__isnull=True)
     )
     serializer_class = CourseSerializer
-    permission_classes = [IsAuthenticatedAndActive]
+    permission_classes = [IsAuthenticatedAndActive, HasGlobalPermissionCode]
+    permission_codes_by_action = {
+        "list": ["courses.view"],
+        "retrieve": ["courses.view"],
+        "create": ["courses.create"],
+        "update": ["courses.update"],
+        "partial_update": ["courses.update"],
+        "destroy": ["courses.delete"],
+        "prerequisites": {
+            "GET": ["courses.view"],
+            "POST": ["courses.update"],
+        },
+        "delete_prerequisite": ["courses.update"],
+    }
     filter_backends = [
         DjangoFilterBackend,
         filters.SearchFilter,
@@ -30,18 +42,6 @@ class CourseViewSet(viewsets.ModelViewSet):
     search_fields = ["code", "title", "description"]
     ordering_fields = ["code", "level", "credits", "created_at"]
     ordering = ["code"]
-
-    def get_permissions(self):
-        if self.action in (
-            "create",
-            "update",
-            "partial_update",
-            "destroy",
-            "prerequisites",
-            "delete_prerequisite",
-        ):
-            return [IsAdminUser()]
-        return super().get_permissions()
 
     def list(self, request, *args, **kwargs):
         qs = self.filter_queryset(self.get_queryset())
@@ -164,11 +164,6 @@ class CourseViewSet(viewsets.ModelViewSet):
         parameters=[
             OpenApiParameter("prereq_id", OpenApiTypes.UUID, OpenApiParameter.PATH)
         ]
-    )
-    @action(
-        detail=True,
-        methods=["delete"],
-        url_path=r"prerequisites/(?P<prereq_id>[^/.]+)",
     )
     def delete_prerequisite(self, request, pk=None, prereq_id=None):
         course = self.get_object()

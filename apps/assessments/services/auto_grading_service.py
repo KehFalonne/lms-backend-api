@@ -103,6 +103,16 @@ class AutoGradingService:
             GradeService.sync_from_attempt(attempt=attempt)
         except Exception:
             pass
+        # Refresh mastery (content + assessment blend) for this student.
+        try:
+            from apps.analytics.services.progress_service import ProgressService
+
+            ProgressService.recompute(
+                student=attempt.student,
+                course_offering_id=attempt.assessment.course_offering_id,
+            )
+        except Exception:
+            pass
         return attempt
 
     # ────────────────────────────────────────────────────────────────

@@ -5,9 +5,12 @@ from django.utils import timezone
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework import filters, status, viewsets
 from rest_framework.decorators import action
-from rest_framework.permissions import IsAdminUser
 
-from apps.accounts.permissions import IsAuthenticatedAndActive
+from apps.accounts.permissions import (
+    HasGlobalPermissionCode,
+    HasPermissionCode,
+    IsAuthenticatedAndActive,
+)
 from apps.common.responses import error_response, success_response
 from apps.courses.models import (
     Course,
@@ -25,7 +28,18 @@ from apps.university.models import Programme
 
 class CourseOfferingViewSet(viewsets.GenericViewSet):
     serializer_class = CourseOfferingSerializer
-    permission_classes = [IsAuthenticatedAndActive]
+    permission_classes = [IsAuthenticatedAndActive, HasPermissionCode]
+    permission_codes_by_action = {
+        "list": ["courses.view"],
+        "retrieve": ["courses.view"],
+        "create": ["courses.create"],
+        "partial_update": ["courses.update"],
+        "destroy": ["courses.delete"],
+        "publish": ["courses.publish"],
+        "complete": ["courses.update"],
+        "archive": ["courses.update"],
+        "cancel": ["courses.update"],
+    }
     filter_backends = [
         DjangoFilterBackend,
         filters.SearchFilter,
@@ -37,37 +51,45 @@ class CourseOfferingViewSet(viewsets.GenericViewSet):
     ordering = ["-created_at"]
 
     def get_queryset(self):
-        queryset = CourseOffering.objects.select_related(
-            "course", "semester", "programme", "programme__department"
-        ).annotate(
-            enrolled_count=Count(
-                "enrollments",
-                filter=models.Q(enrollments__status="ACTIVE"),
-                distinct=True,
-            ),
-            instructor_count=Count("instructors", distinct=True),
+        queryset = (
+            CourseOffering.objects.select_related(
+                "course", "semester", "programme", "programme__department"
+            )
+            .prefetch_related("instructors__user")
+            .annotate(
+                enrolled_count=Count(
+                    "enrollments",
+                    filter=models.Q(enrollments__status="ACTIVE"),
+                    distinct=True,
+                ),
+                instructor_count=Count("instructors", distinct=True),
+            )
         )
         student_profile = getattr(self.request.user, "student_profile", None)
-        if student_profile is not None and not (
-            self.request.user.is_staff or self.request.user.is_superuser
+        if student_profile is not None and not self.request.user.has_global_permission_code(
+            "courses.view"
         ):
             if (
                 student_profile.programme_id is None
                 or student_profile.current_level is None
             ):
                 return queryset.none()
-            return queryset.filter(
+            queryset = queryset.filter(
                 Q(programme_id=student_profile.programme_id)
                 | Q(eligible_programmes=student_profile.programme_id),
                 course__level=student_profile.current_level,
                 semester__is_current=True,
             ).distinct()
+        if not self.request.user.has_global_permission_code("courses.view"):
+            scoped_offerings = self.request.user.user_roles.filter(
+                scope_type="COURSE"
+            ).values_list("course_offering_id", flat=True)
+            queryset = queryset.filter(id__in=scoped_offerings)
         return queryset
 
     def get_permissions(self):
         if self.action in (
             "create",
-            "update",
             "partial_update",
             "destroy",
             "publish",
@@ -75,7 +97,7 @@ class CourseOfferingViewSet(viewsets.GenericViewSet):
             "archive",
             "cancel",
         ):
-            return [IsAdminUser()]
+            return [IsAuthenticatedAndActive(), HasGlobalPermissionCode()]
         return super().get_permissions()
 
     def list(self, request, *args, **kwargs):

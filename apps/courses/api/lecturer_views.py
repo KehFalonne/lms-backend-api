@@ -2,7 +2,6 @@
 Lecturer-facing endpoints.
 """
 
-from django.db.models import Count
 from django.utils import timezone
 from rest_framework.views import APIView
 
@@ -30,26 +29,17 @@ class MyTeachingCoursesView(APIView):
 
     def get(self, request):
         user = request.user
-        is_admin = user.is_superuser or user.is_staff
-        if is_admin:
-            rows = [
-                (o, "ADMINISTRATOR", True, True)
-                for o in CourseOffering.objects.select_related(
-                    "course", "semester", "programme"
-                ).order_by("course__code", "section")
-            ]
-        else:
-            rows = [
-                (link.course_offering, link.teaching_role, link.can_grade, link.can_manage_content)
-                for link in CourseInstructor.objects.filter(user=user)
-                .select_related(
-                    "course_offering",
-                    "course_offering__course",
-                    "course_offering__semester",
-                    "course_offering__programme",
-                )
-                .order_by("course_offering__course__code")
-            ]
+        rows = [
+            (link.course_offering, link.teaching_role, link.can_grade, link.can_manage_content)
+            for link in CourseInstructor.objects.filter(user=user)
+            .select_related(
+                "course_offering",
+                "course_offering__course",
+                "course_offering__semester",
+                "course_offering__programme",
+            )
+            .order_by("course_offering__course__code")
+        ]
 
         data = []
         for o, teaching_role, can_grade, can_manage in rows:

@@ -3,6 +3,7 @@ from rest_framework import status
 from rest_framework.views import APIView
 
 from apps.accounts.permissions import IsAuthenticatedAndActive
+from apps.common.feature_flags import FeatureEnabled
 from apps.announcements.models import Announcement, AnnouncementStatus
 from apps.announcements.serializers import AnnouncementSerializer
 from apps.common.responses import error_response, success_response
@@ -14,7 +15,11 @@ class OfferingAnnouncementListCreateView(APIView):
     """GET/POST /api/v1/course-offerings/{offering_id}/announcements/"""
 
     serializer_class = AnnouncementSerializer
-    permission_classes = [IsAuthenticatedAndActive]
+    permission_classes = [IsAuthenticatedAndActive, FeatureEnabled("feature.announcements")]
+    course_permission_codes_by_method = {
+        "GET": ["announcements.manage"],
+        "POST": ["announcements.manage"],
+    }
 
     def get_permissions(self):
         if self.request.method == "POST":
@@ -24,7 +29,9 @@ class OfferingAnnouncementListCreateView(APIView):
     def get(self, request, offering_id):
         offering = get_object_or_404(CourseOffering, pk=offering_id)
         qs = offering.announcements.all()
-        if not request.user.is_staff:
+        if not CanManageCourseContent().has_object_permission(
+            request, self, offering
+        ):
             qs = qs.filter(status=AnnouncementStatus.PUBLISHED)
         return success_response(data=AnnouncementSerializer(qs, many=True).data)
 
@@ -50,7 +57,13 @@ class AnnouncementDetailView(APIView):
     """GET/PATCH/DELETE /api/v1/announcements/{id}/"""
 
     serializer_class = AnnouncementSerializer
-    permission_classes = [IsAuthenticatedAndActive]
+    permission_classes = [IsAuthenticatedAndActive, FeatureEnabled("feature.announcements")]
+    course_permission_codes_by_method = {
+        "GET": ["announcements.manage"],
+        "PATCH": ["announcements.manage"],
+        "PUT": ["announcements.manage"],
+        "DELETE": ["announcements.manage"],
+    }
 
     def get_permissions(self):
         if self.request.method in ("PATCH", "PUT", "DELETE"):
@@ -61,7 +74,15 @@ class AnnouncementDetailView(APIView):
         return get_object_or_404(Announcement, pk=pk)
 
     def get(self, request, pk):
-        return success_response(data=AnnouncementSerializer(self._get(pk)).data)
+        announcement = self._get(pk)
+        if (
+            announcement.status != AnnouncementStatus.PUBLISHED
+            and not CanManageCourseContent().has_object_permission(
+                request, self, announcement.course_offering
+            )
+        ):
+            return error_response("Announcement not found.", status_code=404)
+        return success_response(data=AnnouncementSerializer(announcement).data)
 
     def patch(self, request, pk):
         a = self._get(pk)
@@ -86,7 +107,8 @@ class AnnouncementPublishView(APIView):
     """POST /api/v1/announcements/{id}/publish/"""
 
     serializer_class = AnnouncementSerializer
-    permission_classes = [IsAuthenticatedAndActive, CanManageCourseContent]
+    permission_classes = [IsAuthenticatedAndActive, CanManageCourseContent, FeatureEnabled("feature.announcements")]
+    required_course_permissions = ["announcements.manage"]
 
     def post(self, request, pk):
         a = get_object_or_404(Announcement, pk=pk)
@@ -133,7 +155,8 @@ class AnnouncementArchiveView(APIView):
     """POST /api/v1/announcements/{id}/archive/"""
 
     serializer_class = AnnouncementSerializer
-    permission_classes = [IsAuthenticatedAndActive, CanManageCourseContent]
+    permission_classes = [IsAuthenticatedAndActive, CanManageCourseContent, FeatureEnabled("feature.announcements")]
+    required_course_permissions = ["announcements.manage"]
 
     def post(self, request, pk):
         a = get_object_or_404(Announcement, pk=pk)
@@ -150,7 +173,7 @@ class MarkAnnouncementReadView(APIView):
     """POST /api/v1/announcements/{id}/mark-read/"""
 
     serializer_class = None
-    permission_classes = [IsAuthenticatedAndActive]
+    permission_classes = [IsAuthenticatedAndActive, FeatureEnabled("feature.announcements")]
 
     def post(self, request, pk):
         from apps.announcements.models import (
@@ -184,7 +207,8 @@ class AnnouncementReadersView(APIView):
     """
 
     serializer_class = None
-    permission_classes = [IsAuthenticatedAndActive, CanManageCourseContent]
+    permission_classes = [IsAuthenticatedAndActive, CanManageCourseContent, FeatureEnabled("feature.announcements")]
+    required_course_permissions = ["announcements.manage"]
 
     def get(self, request, pk):
         from apps.announcements.models import Announcement, AnnouncementRead

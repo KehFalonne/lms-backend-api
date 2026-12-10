@@ -6,6 +6,7 @@ from .models import (
     AssignmentFile,
     AssignmentSubmission,
     Feedback,
+    PeerReview,
     SubmissionFile,
 )
 
@@ -54,6 +55,7 @@ class AssignmentSerializer(serializers.ModelSerializer):
             "late_penalty_value",
             "submission_type",
             "max_attempts",
+            "peer_review_enabled",
             "status",
             "published_at",
             "created_by",
@@ -133,6 +135,7 @@ class AssignmentListSerializer(serializers.ModelSerializer):
             "due_at",
             "status",
             "submission_type",
+            "peer_review_enabled",
             "created_at",
         ]
         read_only_fields = fields
@@ -220,3 +223,63 @@ class SubmissionCreateSerializer(serializers.Serializer):
 class GradeSubmissionSerializer(serializers.Serializer):
     score = serializers.DecimalField(max_digits=6, decimal_places=2)
     feedback = serializers.CharField(required=False, allow_blank=True, default="")
+
+
+class PeerReviewFeedbackSerializer(serializers.Serializer):
+    feedback = serializers.CharField(
+        min_length=10,
+        max_length=5000,
+        trim_whitespace=True,
+    )
+
+
+class PeerReviewTaskSerializer(serializers.ModelSerializer):
+    submission_id = serializers.UUIDField(source="submission.id", read_only=True)
+    text_content = serializers.CharField(
+        source="submission.text_content", read_only=True
+    )
+    files = serializers.SerializerMethodField()
+
+    class Meta:
+        model = PeerReview
+        fields = [
+            "id",
+            "submission_id",
+            "text_content",
+            "files",
+            "feedback",
+            "submitted_at",
+        ]
+        read_only_fields = fields
+
+    def get_files(self, obj):
+        return [
+            {
+                "file_id": linked.file_id,
+                "original_name": linked.file.original_name,
+                "size_bytes": linked.file.size_bytes,
+            }
+            for linked in obj.submission.files.select_related("file").all()
+        ]
+
+
+class PeerReviewLecturerSerializer(serializers.ModelSerializer):
+    submission_id = serializers.UUIDField(source="submission.id", read_only=True)
+    submission_student = serializers.CharField(
+        source="submission.student.get_full_name", read_only=True
+    )
+    reviewer_id = serializers.CharField(source="reviewer.id", read_only=True)
+    reviewer_name = serializers.CharField(source="reviewer.get_full_name", read_only=True)
+
+    class Meta:
+        model = PeerReview
+        fields = [
+            "id",
+            "submission_id",
+            "submission_student",
+            "reviewer_id",
+            "reviewer_name",
+            "feedback",
+            "submitted_at",
+        ]
+        read_only_fields = fields

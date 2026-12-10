@@ -3,9 +3,8 @@ from django.db import transaction
 from django.utils import timezone
 from rest_framework import filters, status, viewsets
 from rest_framework.decorators import action
-from rest_framework.permissions import IsAdminUser
 
-from apps.accounts.permissions import IsAuthenticatedAndActive
+from apps.accounts.permissions import HasGlobalPermissionCode, IsAuthenticatedAndActive
 from apps.common.responses import success_response
 from apps.academics.models import AcademicYear, AcademicYearStatus
 from apps.academics.serializers import AcademicYearSerializer
@@ -17,22 +16,20 @@ class AcademicYearViewSet(viewsets.ModelViewSet):
         semester_count=Count("semesters", distinct=True)
     ).all()
     serializer_class = AcademicYearSerializer
-    permission_classes = [IsAuthenticatedAndActive]
+    permission_classes = [IsAuthenticatedAndActive, HasGlobalPermissionCode]
+    permission_codes_by_action = {
+        "list": ["academics.view"],
+        "retrieve": ["academics.view"],
+        "create": ["academics.manage"],
+        "update": ["academics.manage"],
+        "partial_update": ["academics.manage"],
+        "destroy": ["academics.manage"],
+        "set_current": ["academics.manage"],
+    }
     filter_backends = [filters.SearchFilter, filters.OrderingFilter]
     search_fields = ["name"]
     ordering_fields = ["name", "start_date", "created_at"]
     ordering = ["-start_date"]
-
-    def get_permissions(self):
-        if self.action in (
-            "create",
-            "update",
-            "partial_update",
-            "destroy",
-            "set_current",
-        ):
-            return [IsAdminUser()]
-        return super().get_permissions()
 
     def list(self, request, *args, **kwargs):
         qs = self.filter_queryset(self.get_queryset())
@@ -82,10 +79,12 @@ class AcademicYearViewSet(viewsets.ModelViewSet):
         previous_current = list(
             AcademicYear.objects.filter(is_current=True).values_list("name", flat=True)
         )
-        AcademicYear.objects.filter(is_current=True).update(
-            is_current=False,
-            status=AcademicYearStatus.COMPLETED,
-        )
+        # Save each previous year individually so the audit signal records
+        # the ACTIVE -> COMPLETED flip per entity.
+        for prev in AcademicYear.objects.filter(is_current=True):
+            prev.is_current = False
+            prev.status = AcademicYearStatus.COMPLETED
+            prev.save(update_fields=["is_current", "status", "updated_at"])
         year.is_current = True
         year.status = AcademicYearStatus.ACTIVE
         year._skip_audit_log = True

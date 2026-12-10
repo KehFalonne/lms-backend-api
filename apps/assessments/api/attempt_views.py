@@ -19,6 +19,12 @@ from apps.assessments.serializers import (
 )
 from apps.assessments.services.attempt_service import AttemptService
 from apps.common.responses import error_response, success_response
+from apps.common.feature_flags import FeatureEnabled
+
+
+def _dec(value):
+    """Serialize a Decimal/number as a string, preserving null."""
+    return str(value) if value is not None else None
 
 
 class StartAttemptView(APIView):
@@ -69,6 +75,7 @@ class AttemptDetailView(APIView):
 
     serializer_class = AttemptDetailSerializer
     permission_classes = [IsAuthenticatedAndActive]
+    required_course_permissions = ["assessments.view"]
 
     def get(self, request, pk):
         attempt = get_object_or_404(
@@ -282,8 +289,8 @@ class MyAssessmentsView(APIView):
                         {
                             "id": str(last.id),
                             "status": last.status,
-                            "totalScore": str(last.total_score),
-                            "percentage": str(last.percentage),
+                            "totalScore": _dec(last.total_score),
+                            "percentage": _dec(last.percentage),
                             "submittedAt": (
                                 last.submitted_at.isoformat()
                                 if last.submitted_at
@@ -432,7 +439,8 @@ class AttemptProctoringEventView(APIView):
     """
 
     serializer_class = LogProctoringEventSerializer
-    permission_classes = [IsAuthenticatedAndActive]
+    permission_classes = [IsAuthenticatedAndActive, FeatureEnabled("feature.proctoring")]
+    required_course_permissions = ["assessments.view"]
 
     def get(self, request, pk):
         from apps.assessments.serializers import (
@@ -446,15 +454,12 @@ class AttemptProctoringEventView(APIView):
             pk=pk,
         )
 
-        # Staff or grading instructor on this offering
-        is_allowed = request.user.is_staff or request.user.is_superuser
-        if not is_allowed:
-            from apps.courses.permissions import CanManageCourseContent
+        from apps.courses.permissions import CanManageCourseContent
 
-            if not CanManageCourseContent().has_object_permission(
-                request, self, attempt.assessment.course_offering
-            ):
-                return error_response("Not allowed.", status_code=403)
+        if not CanManageCourseContent().has_object_permission(
+            request, self, attempt.assessment.course_offering
+        ):
+            return error_response("Not allowed.", status_code=403)
 
         qs = attempt.proctoring_events.order_by("-created_at")
         return success_response(
@@ -555,6 +560,7 @@ class AssessmentAttemptsListView(APIView):
 
     serializer_class = None
     permission_classes = [IsAuthenticatedAndActive]
+    required_course_permissions = ["assessments.view"]
 
     def get(self, request, pk):
         from django.db.models import Count
@@ -564,14 +570,12 @@ class AssessmentAttemptsListView(APIView):
             Assessment.objects.select_related("course_offering"), pk=pk
         )
 
-        is_allowed = request.user.is_staff or request.user.is_superuser
-        if not is_allowed:
-            from apps.courses.permissions import CanManageCourseContent
+        from apps.courses.permissions import CanManageCourseContent
 
-            if not CanManageCourseContent().has_object_permission(
-                request, self, assessment.course_offering
-            ):
-                return error_response("Not allowed.", status_code=403)
+        if not CanManageCourseContent().has_object_permission(
+            request, self, assessment.course_offering
+        ):
+            return error_response("Not allowed.", status_code=403)
 
         attempts = (
             AssessmentAttempt.objects.filter(assessment=assessment)
@@ -587,8 +591,8 @@ class AssessmentAttemptsListView(APIView):
                 "status": a.status,
                 "startedAt": a.started_at.isoformat(),
                 "submittedAt": a.submitted_at.isoformat() if a.submitted_at else None,
-                "totalScore": str(a.total_score),
-                "percentage": str(a.percentage),
+                "totalScore": _dec(a.total_score),
+                "percentage": _dec(a.percentage),
                 "student": {
                     "id": str(a.student.id),
                     "universityId": a.student.university_id,

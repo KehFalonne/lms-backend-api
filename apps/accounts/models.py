@@ -160,9 +160,33 @@ class User(AbstractBaseUser, PermissionsMixin):
         return self._permission_codes_cache
 
     def has_permission_code(self, *codes: str) -> bool:
+        return self.has_global_permission_code(*codes)
+
+    def has_global_permission_code(self, *codes: str) -> bool:
         if self.is_superuser:
             return True
-        return bool(set(codes) & set(self.get_permission_codes()))
+        return RolePermission.objects.filter(
+            role__user_roles__user=self,
+            role__user_roles__scope_type=RoleScope.GLOBAL,
+            permission__code__in=codes,
+        ).exists()
+
+    def has_global_role(self, *codes: str) -> bool:
+        if self.is_superuser:
+            return True
+        return self.user_roles.filter(
+            scope_type=RoleScope.GLOBAL, role__code__in=codes
+        ).exists()
+
+    def has_course_permission_code(self, course_offering_id, *codes: str) -> bool:
+        if self.is_superuser or self.has_global_permission_code(*codes):
+            return True
+        return RolePermission.objects.filter(
+            role__user_roles__user=self,
+            role__user_roles__scope_type=RoleScope.COURSE,
+            role__user_roles__course_offering_id=course_offering_id,
+            permission__code__in=codes,
+        ).exists()
 
     def has_role(self, *codes: str) -> bool:
         if self.is_superuser:
@@ -310,6 +334,7 @@ class UserSession(models.Model):
     user_agent = models.TextField(_("user agent"), blank=True)
 
     expires_at = models.DateTimeField(_("expires at"))
+    last_activity_at = models.DateTimeField(default=timezone.now)
     revoked_at = models.DateTimeField(_("revoked at"), null=True, blank=True)
 
     created_at = models.DateTimeField(auto_now_add=True)

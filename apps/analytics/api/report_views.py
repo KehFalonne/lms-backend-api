@@ -8,9 +8,9 @@ from django.contrib.auth import get_user_model
 from django.db.models import Avg, Count
 from django.db.models.functions import TruncMonth
 from django.utils import timezone
-from rest_framework.permissions import IsAdminUser
 from rest_framework.views import APIView
 
+from apps.accounts.permissions import HasGlobalPermissionCode, IsAuthenticatedAndActive
 from apps.assignments.models import Assignment, AssignmentSubmission, SubmissionStatus
 from apps.assessments.models import Assessment, AssessmentAttempt, AttemptStatus
 from apps.common.responses import success_response
@@ -25,7 +25,8 @@ class ReportsOverviewView(APIView):
     """GET /api/v1/admin/reports/overview/"""
 
     serializer_class = None
-    permission_classes = [IsAdminUser]
+    permission_classes = [IsAuthenticatedAndActive, HasGlobalPermissionCode]
+    required_permissions = ["analytics.view"]
 
     def get(self, request):
         now = timezone.now()

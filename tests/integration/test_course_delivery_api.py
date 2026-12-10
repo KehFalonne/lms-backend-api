@@ -2,7 +2,7 @@ import pytest
 from django.contrib.auth import get_user_model
 from rest_framework.test import APIClient
 
-from apps.accounts.models import Role, RoleScope, UserRole
+from apps.accounts.models import Permission, Role, RolePermission, RoleScope, UserRole
 from apps.academics.models import AcademicYear, Semester
 from apps.courses.models import (
     Course,
@@ -17,6 +17,23 @@ from apps.university.models import Department, Faculty, Programme
 
 User = get_user_model()
 pytestmark = pytest.mark.django_db
+
+
+def _assign_role(user, code, permission_codes):
+    role, _ = Role.objects.get_or_create(
+        code=code,
+        defaults={"name": code.replace("_", " ").title(), "is_system_role": True},
+    )
+    for permission_code in permission_codes:
+        permission, _ = Permission.objects.get_or_create(
+            code=permission_code,
+            defaults={
+                "name": permission_code.replace(".", " ").title(),
+                "module": permission_code.split(".", 1)[0],
+            },
+        )
+        RolePermission.objects.get_or_create(role=role, permission=permission)
+    UserRole.objects.get_or_create(user=user, role=role, scope_type=RoleScope.GLOBAL)
 
 
 @pytest.fixture
@@ -301,23 +318,14 @@ class TestMyTeachingCourses:
         assert rows[0]["canManageContent"] is True
         assert rows[0]["canGrade"] is True
 
-    def test_admin_without_instructor_link_sees_all_offerings(
-        self, api, admin, offering_setup
-    ):
+    def test_admin_without_instructor_link_sees_none(self, api, admin, offering_setup):
         api.force_authenticate(user=admin)
         assert not CourseInstructor.objects.filter(user=admin).exists()
         res = api.get(self.url)
         assert res.status_code == 200
-        rows = res.json()["data"]
-        assert len(rows) == 1
-        row = rows[0]
-        assert row["id"] == str(offering_setup["offering"].id)
-        assert row["canManageContent"] is True
-        assert row["canGrade"] is True
+        assert res.json()["data"] == []
 
-    def test_staff_without_instructor_link_sees_all_offerings(
-        self, api, offering_setup
-    ):
+    def test_staff_without_instructor_link_sees_none(self, api, offering_setup):
         staff = User.objects.create_user(
             email="staff@x.y",
             university_id="GU0009",
@@ -329,9 +337,7 @@ class TestMyTeachingCourses:
         assert not CourseInstructor.objects.filter(user=staff).exists()
         res = api.get(self.url)
         assert res.status_code == 200
-        rows = res.json()["data"]
-        assert len(rows) == 1
-        assert rows[0]["canManageContent"] is True
+        assert res.json()["data"] == []
 
     def test_non_instructor_user_sees_none(self, api, lecturer, offering_setup):
         api.force_authenticate(user=lecturer)
@@ -360,3 +366,189 @@ class TestMyTeachingCourses:
         rows = res.json()["data"]
         assert len(rows) == 1
         assert rows[0]["id"] == str(offering_setup["offering"].id)
+
+
+@pytest.fixture
+def staff_user():
+    user = User.objects.create_user(
+        email="staff@x.y",
+        university_id="GU0009",
+        password="p",
+        first_name="Sam",
+        last_name="Staff",
+        status="ACTIVE",
+        is_staff=True,
+    )
+    _assign_role(user, "STAFF_TEST", ["enrollments.manage", "users.view"])
+    return user
+
+
+class TestOfferingInstructorNames:
+    url = "/api/v1/course-offerings/"
+
+    def test_offering_payload_includes_instructor_names(
+        self, api, admin, lecturer, offering_setup
+    ):
+        api.force_authenticate(user=admin)
+        CourseInstructor.objects.create(
+            course_offering=offering_setup["offering"],
+            user=lecturer,
+            teaching_role=TeachingRole.PRIMARY_INSTRUCTOR,
+            can_manage_content=True,
+        )
+        res = api.get(self.url)
+        assert res.status_code == 200
+        rows = res.json()["data"]
+        match = next(
+            r for r in rows if r["id"] == str(offering_setup["offering"].id)
+        )
+        assert match["instructors"] == [
+            {
+                "id": str(
+                    CourseInstructor.objects.get(
+                        course_offering=offering_setup["offering"]
+                    ).id
+                ),
+                "fullName": "Jane Lecturer",
+                "teachingRole": "PRIMARY_INSTRUCTOR",
+            }
+        ]
+        assert match["instructorCount"] == 1
+
+
+class TestStaffPendingEnrollments:
+    url = "/api/v1/staff/pending-enrollments/"
+
+    def test_staff_sees_pending_across_offerings(
+        self, api, staff_user, student, another_student, offering_setup
+    ):
+        api.force_authenticate(user=staff_user)
+        o1 = offering_setup["offering"]
+        o2 = CourseOffering.objects.create(
+            course=offering_setup["course"],
+            semester=offering_setup["semester"],
+            programme=offering_setup["programme"],
+            section="B",
+            capacity=50,
+        )
+        CourseEnrollment.objects.create(
+            course_offering=o1, student=student, status=EnrollmentStatus.PENDING
+        )
+        CourseEnrollment.objects.create(
+            course_offering=o2,
+            student=another_student,
+            status=EnrollmentStatus.PENDING,
+        )
+        CourseEnrollment.objects.create(
+            course_offering=o1, student=another_student, status=EnrollmentStatus.ACTIVE
+        )
+
+        res = api.get(self.url)
+        assert res.status_code == 200
+        rows = res.json()["data"]
+        assert len(rows) == 2
+        assert {r["student"]["id"] for r in rows} == {
+            str(student.id),
+            str(another_student.id),
+        }
+        assert all(r["status"] == "PENDING" for r in rows)
+        by_student = {r["student"]["id"]: r for r in rows}
+        assert by_student[str(student.id)]["courseOffering"]["course"]["code"] == "CSC101"
+        assert by_student[str(student.id)]["courseOffering"]["section"] == "A"
+        assert by_student[str(another_student.id)]["courseOffering"]["section"] == "B"
+
+    def test_superuser_sees_pending(self, api, admin, student, offering_setup):
+        api.force_authenticate(user=admin)
+        CourseEnrollment.objects.create(
+            course_offering=offering_setup["offering"],
+            student=student,
+            status=EnrollmentStatus.PENDING,
+        )
+        res = api.get(self.url)
+        assert res.status_code == 200
+        assert len(res.json()["data"]) == 1
+
+    def test_non_staff_forbidden(self, api, lecturer, offering_setup):
+        api.force_authenticate(user=lecturer)
+        assert api.get(self.url).status_code == 403
+
+    def test_student_forbidden(self, api, student, offering_setup):
+        api.force_authenticate(user=student)
+        assert api.get(self.url).status_code == 403
+
+
+class TestStudentEnrollmentHistory:
+    def url(self, student_id):
+        return f"/api/v1/students/{student_id}/enrollments/"
+
+    def test_staff_sees_student_history(
+        self, api, staff_user, student, another_student, offering_setup
+    ):
+        api.force_authenticate(user=staff_user)
+        o = offering_setup["offering"]
+        CourseEnrollment.objects.create(
+            course_offering=o, student=student, status=EnrollmentStatus.ACTIVE
+        )
+        CourseEnrollment.objects.create(
+            course_offering=o, student=another_student, status=EnrollmentStatus.ACTIVE
+        )
+
+        res = api.get(self.url(student.id))
+        assert res.status_code == 200
+        rows = res.json()["data"]
+        assert len(rows) == 1
+        assert rows[0]["status"] == "ACTIVE"
+        assert rows[0]["courseOffering"]["course"]["code"] == "CSC101"
+        assert rows[0]["student"]["id"] == str(student.id)
+
+    def test_unknown_student_404(self, api, staff_user):
+        import uuid
+
+        api.force_authenticate(user=staff_user)
+        res = api.get(self.url(uuid.uuid4()))
+        assert res.status_code == 404
+
+    def test_non_staff_forbidden(self, api, lecturer, student):
+        api.force_authenticate(user=lecturer)
+        assert api.get(self.url(student.id)).status_code == 403
+
+
+class TestStudentGradesSummary:
+    def url(self, student_id):
+        return f"/api/v1/students/{student_id}/grades/summary/"
+
+    def test_staff_sees_empty_summary(self, api, staff_user, student):
+        api.force_authenticate(user=staff_user)
+        res = api.get(self.url(student.id))
+        assert res.status_code == 200
+        assert res.json()["data"] == []
+
+    def test_summary_includes_course_results(self, api, staff_user, student, offering_setup):
+        from apps.grading.models import Grade, GradeItem
+
+        api.force_authenticate(user=staff_user)
+        item = GradeItem.objects.create(
+            course_offering=offering_setup["offering"],
+            name="Quiz 1",
+            max_score=100,
+        )
+        Grade.objects.create(grade_item=item, student=student, score=85)
+
+        res = api.get(self.url(student.id))
+        assert res.status_code == 200
+        rows = res.json()["data"]
+        assert len(rows) == 1
+        assert rows[0]["courseCode"] == "CSC101"
+        assert rows[0]["section"] == "A"
+        assert rows[0]["percentage"] == "85.00"
+        assert rows[0]["letterGrade"] == "B"
+
+    def test_unknown_student_404(self, api, staff_user):
+        import uuid
+
+        api.force_authenticate(user=staff_user)
+        assert api.get(self.url(uuid.uuid4())).status_code == 404
+
+    def test_non_staff_forbidden(self, api, lecturer, student):
+        api.force_authenticate(user=lecturer)
+        assert api.get(self.url(student.id)).status_code == 403

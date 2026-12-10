@@ -4,6 +4,7 @@ from apps.accounts.permissions import IsAuthenticatedAndActive
 from apps.analytics.services.course_analytics_service import CourseAnalyticsService
 from apps.common.responses import error_response, success_response
 from apps.courses.models import CourseInstructor
+from apps.courses.permissions import has_course_scope_permission
 
 
 class CourseAnalyticsView(APIView):
@@ -20,7 +21,13 @@ class CourseAnalyticsView(APIView):
             course_offering_id=offering_id,
             user=request.user,
         ).exists()
-        if not instructor and not request.user.is_staff:
+        is_global_admin = request.user.has_global_role(
+            "SUPER_ADMIN", "UNIVERSITY_ADMIN"
+        )
+        has_permission = has_course_scope_permission(
+            request.user, offering_id, "analytics.view"
+        ) or (instructor and request.user.has_global_permission_code("analytics.view"))
+        if not (is_global_admin or has_permission):
             return error_response(
                 "You are not an instructor for this course.",
                 status_code=403,
@@ -40,7 +47,16 @@ class LecturerAnalyticsView(APIView):
     permission_classes = [IsAuthenticatedAndActive]
 
     def get(self, request):
-        if not CourseInstructor.objects.filter(user=request.user).exists() and not request.user.is_staff:
+        is_global_admin = request.user.has_global_role(
+            "SUPER_ADMIN", "UNIVERSITY_ADMIN"
+        )
+        if not (
+            is_global_admin
+            or (
+                CourseInstructor.objects.filter(user=request.user).exists()
+                and request.user.has_global_permission_code("analytics.view")
+            )
+        ):
             return error_response(
                 "You are not teaching any courses.",
                 status_code=403,

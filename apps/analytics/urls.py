@@ -8,7 +8,13 @@ from .api.dashboard_views import (
 )
 from .api.report_views import ReportsOverviewView
 from .api.event_views import RecordEventView
-from .api.progress_views import ContentProgressView, LecturerContentProgressView
+from .api.progress_views import (
+    ContentHeartbeatView,
+    ContentProgressView,
+    CourseProgressInsightsView,
+    StudentCourseProgressDetailView,
+    LecturerContentProgressView,
+)
 from .api.analytics_views import CourseAnalyticsView, LecturerAnalyticsView
 
 urlpatterns = [
@@ -17,6 +23,21 @@ urlpatterns = [
         "content/<uuid:content_id>/progress/",
         ContentProgressView.as_view(),
         name="content-progress",
+    ),
+    path(
+        "content/<uuid:content_id>/progress/heartbeat/",
+        ContentHeartbeatView.as_view(),
+        name="content-progress-heartbeat",
+    ),
+    path(
+        "course-offerings/<uuid:offering_id>/my-progress/",
+        StudentCourseProgressDetailView.as_view(),
+        name="student-course-progress",
+    ),
+    path(
+        "course-offerings/<uuid:offering_id>/progress-insights/",
+        CourseProgressInsightsView.as_view(),
+        name="course-progress-insights",
     ),
     path(
         "course-offerings/<uuid:offering_id>/content-progress/",

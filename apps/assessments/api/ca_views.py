@@ -2,6 +2,7 @@
 CA exam workflow views.
 """
 
+from django.db.models import Count, Q
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework.views import APIView
@@ -23,11 +24,8 @@ from apps.common.responses import error_response, success_response
 
 
 def _is_administrator(user) -> bool:
-    return user.is_superuser or user.has_role(
-        "SUPER_ADMIN",
-        "UNIVERSITY_ADMIN",
-        "FACULTY_ADMIN",
-        "DEPARTMENT_ADMIN",
+    return user.is_superuser or user.has_global_role(
+        "SUPER_ADMIN", "UNIVERSITY_ADMIN"
     )
 
 
@@ -36,10 +34,9 @@ def _is_staff_profile_user(user) -> bool:
 
 
 def _can_issue_code(user, assessment) -> bool:
-    """Admins, staff, or the appointed invigilator may issue CA codes."""
+    """Global admins or the appointed invigilator may issue CA codes."""
     return (
         _is_administrator(user)
-        or getattr(user, "is_staff", False)
         or (
             _is_staff_profile_user(user)
             and assessment.ca_invigilator_id == user.id
@@ -135,7 +132,7 @@ class CAInvigilatorListView(APIView):
         from django.contrib.auth import get_user_model
 
         User = get_user_model()
-        if not (_is_staff_profile_user(request.user) or _is_administrator(request.user)):
+        if not _is_administrator(request.user):
             return error_response("Not allowed.", status_code=403)
         users = User.objects.filter(
             staff_profile__isnull=False, is_active=True, status="ACTIVE"
@@ -194,20 +191,75 @@ class CAInvigilatorSessionsView(APIView):
     def get(self, request):
         if not (_is_administrator(request.user) or _is_staff_profile_user(request.user)):
             return error_response("Not allowed.", status_code=403)
-        assessments = Assessment.objects.filter(proctoring_enabled=True)
+        assessments = (
+            Assessment.objects.filter(proctoring_enabled=True)
+            .select_related("ca_invigilator", "course_offering__course")
+        )
         if not _is_administrator(request.user):
             assessments = assessments.filter(ca_invigilator=request.user)
-        assessments = assessments.select_related(
-            "ca_invigilator",
-            "course_offering__course",
-        ).order_by("-created_at")
-        return success_response(
-            data=[
+        assessments = (
+            assessments.annotate(
+                entered_count=Count("attempts", distinct=True),
+                in_progress_count=Count(
+                    "attempts",
+                    filter=Q(
+                        attempts__status__in=[
+                            AttemptStatus.IN_PROGRESS,
+                            AttemptStatus.PAUSED,
+                        ]
+                    ),
+                    distinct=True,
+                ),
+                submitted_count=Count(
+                    "attempts",
+                    filter=Q(
+                        attempts__status__in=[
+                            AttemptStatus.SUBMITTED,
+                            AttemptStatus.AUTO_GRADED,
+                            AttemptStatus.MANUAL_GRADING,
+                            AttemptStatus.GRADED,
+                        ]
+                    ),
+                    distinct=True,
+                ),
+                flags_count=Count("attempts__proctoring_events", distinct=True),
+            )
+            .order_by("-created_at")
+        )
+        data = []
+        for assessment in assessments:
+            data.append(
                 {
                     "id": str(assessment.id),
                     "title": assessment.title,
                     "courseId": str(assessment.course_offering_id),
                     "courseCode": assessment.course_offering.course.code,
+                    "courseTitle": assessment.course_offering.course.title,
+                    "assessmentType": assessment.assessment_type,
+                    "status": assessment.status,
+                    "caOpensAt": (
+                        assessment.ca_opens_at.isoformat()
+                        if assessment.ca_opens_at
+                        else None
+                    ),
+                    "caLastEntryAt": (
+                        assessment.ca_last_entry_at.isoformat()
+                        if assessment.ca_last_entry_at
+                        else None
+                    ),
+                    "availableFrom": (
+                        assessment.available_from.isoformat()
+                        if assessment.available_from
+                        else None
+                    ),
+                    "availableUntil": (
+                        assessment.available_until.isoformat()
+                        if assessment.available_until
+                        else None
+                    ),
+                    "timeLimitMinutes": assessment.time_limit_minutes,
+                    "codeIssued": bool(assessment.access_code_hash),
+                    "proctoringEnabled": assessment.proctoring_enabled,
                     "invigilator": (
                         {
                             "id": str(assessment.ca_invigilator_id),
@@ -216,11 +268,15 @@ class CAInvigilatorSessionsView(APIView):
                         if assessment.ca_invigilator
                         else None
                     ),
-                    "status": assessment.status,
+                    "attemptStats": {
+                        "enteredCount": assessment.entered_count,
+                        "inProgressCount": assessment.in_progress_count,
+                        "submittedCount": assessment.submitted_count,
+                        "flagsCount": assessment.flags_count,
+                    },
                 }
-                for assessment in assessments
-            ]
-        )
+            )
+        return success_response(data=data)
 
 
 class CAMonitoringView(APIView):
@@ -228,7 +284,9 @@ class CAMonitoringView(APIView):
 
     def _assessment(self, pk):
         return get_object_or_404(
-            Assessment.objects.select_related("ca_invigilator", "course_offering"),
+            Assessment.objects.select_related(
+                "ca_invigilator", "course_offering__course"
+            ),
             pk=pk,
         )
 
@@ -246,40 +304,68 @@ class CAMonitoringView(APIView):
         attempts = (
             AssessmentAttempt.objects.filter(assessment=assessment)
             .select_related("student")
-            .prefetch_related("proctoring_events")
+            .prefetch_related("proctoring_events", "answers")
             .order_by("student__last_name", "student__first_name")
         )
-        data = [
-            {
-                "id": str(attempt.id),
-                "student": {
-                    "id": str(attempt.student_id),
-                    "universityId": attempt.student.university_id,
-                    "firstName": attempt.student.first_name,
-                    "lastName": attempt.student.last_name,
-                },
-                "status": attempt.status,
-                "startedAt": attempt.started_at.isoformat(),
-                "lastHeartbeatAt": (
-                    attempt.last_heartbeat_at.isoformat()
-                    if attempt.last_heartbeat_at
-                    else None
-                ),
-                "violationCount": attempt.proctoring_events.count(),
-                "latestEvent": (
-                    {
-                        "type": attempt.proctoring_events.all()[0].event_type,
-                        "createdAt": attempt.proctoring_events.all()[0].created_at.isoformat(),
-                    }
-                    if attempt.proctoring_events.all()
-                    else None
-                ),
-            }
-            for attempt in attempts
-        ]
+        question_count = assessment.assessment_questions.count()
+        students = []
+        for attempt in attempts:
+            events = attempt.proctoring_events.all()
+            served = attempt.served_questions or []
+            students.append(
+                {
+                    "id": str(attempt.id),
+                    "student": {
+                        "id": str(attempt.student_id),
+                        "universityId": attempt.student.university_id,
+                        "firstName": attempt.student.first_name,
+                        "lastName": attempt.student.last_name,
+                    },
+                    "status": attempt.status,
+                    "startedAt": attempt.started_at.isoformat(),
+                    "lastHeartbeatAt": (
+                        attempt.last_heartbeat_at.isoformat()
+                        if attempt.last_heartbeat_at
+                        else None
+                    ),
+                    "violationCount": len(events),
+                    "answeredCount": attempt.answers.count(),
+                    "totalQuestions": len(served) if served else question_count,
+                    "latestEvent": (
+                        {
+                            "type": events[0].event_type,
+                            "createdAt": events[0].created_at.isoformat(),
+                        }
+                        if events
+                        else None
+                    ),
+                }
+            )
+        submitted_statuses = {
+            AttemptStatus.SUBMITTED,
+            AttemptStatus.AUTO_GRADED,
+            AttemptStatus.MANUAL_GRADING,
+            AttemptStatus.GRADED,
+        }
+        in_progress_statuses = {AttemptStatus.IN_PROGRESS, AttemptStatus.PAUSED}
+        summary = {
+            "enteredCount": len(students),
+            "inProgressCount": sum(
+                1 for a in attempts if a.status in in_progress_statuses
+            ),
+            "submittedCount": sum(
+                1 for a in attempts if a.status in submitted_statuses
+            ),
+            "flaggedCount": sum(s["violationCount"] for s in students),
+        }
         return success_response(
             data={
                 "assessment": AssessmentSerializer(assessment).data,
+                "courseOffering": {
+                    "id": str(assessment.course_offering_id),
+                    "courseCode": assessment.course_offering.course.code,
+                    "courseTitle": assessment.course_offering.course.title,
+                },
                 "invigilator": (
                     {
                         "id": str(assessment.ca_invigilator_id),
@@ -288,7 +374,8 @@ class CAMonitoringView(APIView):
                     if assessment.ca_invigilator
                     else None
                 ),
-                "students": data,
+                "summary": summary,
+                "students": students,
             }
         )
 

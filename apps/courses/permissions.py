@@ -10,6 +10,10 @@ from rest_framework.permissions import BasePermission
 from .models import CourseInstructor
 
 
+def has_global_staff_role(user) -> bool:
+    return user.has_global_role("SUPER_ADMIN", "UNIVERSITY_ADMIN")
+
+
 def _offering_id_from(obj):
     """Resolve the CourseOffering PK from an offering, module, or content obj."""
     if hasattr(obj, "course_offering_id"):
@@ -21,10 +25,18 @@ def _offering_id_from(obj):
     return getattr(obj, "id", None)
 
 
+def has_course_scope_permission(user, offering_id, *codes):
+    return user.user_roles.filter(
+        scope_type="COURSE",
+        course_offering_id=offering_id,
+        role__role_permissions__permission__code__in=codes,
+    ).exists()
+
+
 class CanManageCourseContent(BasePermission):
     """
     Object-level: user must be an instructor for this offering with
-    `can_manage_content=True`, OR a superuser/staff member, OR have GLOBAL scope.
+    `can_manage_content=True`, OR a superuser/staff member, OR a global staff role.
     """
 
     message = "You are not an instructor for this course."
@@ -34,15 +46,23 @@ class CanManageCourseContent(BasePermission):
 
     def has_object_permission(self, request, view, obj):
         user = request.user
-        if user.is_superuser or getattr(user, "is_staff", False):
+        if user.is_superuser:
             return True
 
         offering_id = _offering_id_from(obj)
         if not offering_id:
             return False
 
-        # Global role â†’ allowed
-        if user.user_roles.filter(scope_type="GLOBAL").exists():
+        required_codes = _required_course_permissions(request, view)
+        if not required_codes:
+            return False
+
+        if has_course_scope_permission(user, offering_id, *required_codes):
+            return True
+
+        if not user.has_global_permission_code(*required_codes):
+            return False
+        if has_global_staff_role(user):
             return True
 
         # Instructor with content permission
@@ -63,11 +83,7 @@ class IsCourseInstructor(BasePermission):
 
     def has_object_permission(self, request, view, obj):
         user = request.user
-        if (
-            user.is_superuser
-            or getattr(user, "is_staff", False)
-            or user.user_roles.filter(scope_type="GLOBAL").exists()
-        ):
+        if user.is_superuser or has_global_staff_role(user):
             return True
         offering_id = _offering_id_from(obj)
         if not offering_id:
@@ -87,16 +103,19 @@ class CanGradeCourse(BasePermission):
 
     def has_object_permission(self, request, view, obj):
         user = request.user
-        if (
-            user.is_superuser
-            or getattr(user, "is_staff", False)
-            or user.user_roles.filter(scope_type="GLOBAL").exists()
-        ):
+        if user.is_superuser or has_global_staff_role(user):
             return True
         offering_id = _offering_id_from(obj)
         if not offering_id:
             return False
-        return CourseInstructor.objects.filter(
+        scoped_permission = has_course_scope_permission(
+            user, offering_id, "grades.manage", "assignments.grade"
+        )
+        if scoped_permission:
+            return True
+        return user.has_global_permission_code(
+            "grades.manage", "assignments.grade"
+        ) and CourseInstructor.objects.filter(
             course_offering_id=offering_id, user=user, can_grade=True
         ).exists()
 
@@ -124,3 +143,13 @@ class IsEnrolledStudent(BasePermission):
             student=user,
             status=EnrollmentStatus.ACTIVE,
         ).exists()
+
+
+def _required_course_permissions(request, view):
+    if view is None:
+        return None
+    by_method = getattr(view, "course_permission_codes_by_method", {})
+    required = by_method.get(request.method.upper())
+    if required is not None:
+        return required
+    return getattr(view, "required_course_permissions", None)

@@ -82,6 +82,17 @@ class CourseOfferingSerializer(serializers.ModelSerializer):
 
     enrolled_count = serializers.IntegerField(read_only=True)
     instructor_count = serializers.IntegerField(read_only=True)
+    instructors = serializers.SerializerMethodField()
+
+    def get_instructors(self, obj):
+        return [
+            {
+                "id": str(link.id),
+                "fullName": link.user.get_full_name() or link.user.email,
+                "teachingRole": link.teaching_role,
+            }
+            for link in obj.instructors.all()
+        ]
 
     class Meta:
         model = CourseOffering
@@ -101,6 +112,7 @@ class CourseOfferingSerializer(serializers.ModelSerializer):
             "published_at",
             "enrolled_count",
             "instructor_count",
+            "instructors",
             "created_at",
             "updated_at",
         ]
@@ -262,6 +274,54 @@ class MyCourseEnrollmentSerializer(serializers.ModelSerializer):
                     for p in o.eligible_programmes.all()
                 ],
             ],
+            "section": o.section,
+            "capacity": o.capacity,
+            "status": o.status,
+        }
+
+
+class StaffEnrollmentRecordSerializer(serializers.ModelSerializer):
+    """Staff-facing enrollment row with both student and offering embedded."""
+
+    student = UserSerializer(read_only=True)
+    course_offering = serializers.SerializerMethodField()
+
+    class Meta:
+        model = CourseEnrollment
+        fields = [
+            "id",
+            "student",
+            "course_offering",
+            "status",
+            "enrolled_at",
+            "withdrawn_at",
+            "completed_at",
+            "final_status",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = fields
+
+    def get_course_offering(self, obj):
+        o = obj.course_offering
+        return {
+            "id": str(o.id),
+            "course": {
+                "id": str(o.course_id),
+                "code": o.course.code,
+                "title": o.course.title,
+                "credits": o.course.credits,
+                "level": o.course.level,
+            },
+            "semester": {
+                "id": str(o.semester_id),
+                "name": o.semester.name,
+                "isCurrent": o.semester.is_current,
+            },
+            "programme": {
+                "id": str(o.programme_id),
+                "name": o.programme.name,
+            },
             "section": o.section,
             "capacity": o.capacity,
             "status": o.status,

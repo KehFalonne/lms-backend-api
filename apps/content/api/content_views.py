@@ -12,8 +12,8 @@ from apps.content.serializers import ContentItemSerializer
 from apps.courses.permissions import CanManageCourseContent
 
 
-def _can_manage_content(request, offering):
-    return CanManageCourseContent().has_object_permission(request, None, offering)
+def _can_manage_content(request, offering, view):
+    return CanManageCourseContent().has_object_permission(request, view, offering)
 
 
 def _student_can_view(request, item):
@@ -49,6 +49,7 @@ class ModuleContentListCreateView(APIView):
 
     serializer_class = ContentItemSerializer
     permission_classes = [IsAuthenticatedAndActive]
+    required_course_permissions = ["content.manage"]
 
     def get_permissions(self):
         if self.request.method == "POST":
@@ -61,7 +62,7 @@ class ModuleContentListCreateView(APIView):
     def get(self, request, module_id):
         module = self._module(module_id)
         qs = module.content_items.filter(deleted_at__isnull=True).order_by("position")
-        if not _can_manage_content(request, module.course_offering):
+        if not _can_manage_content(request, module.course_offering, self):
             now = timezone.now()
             qs = qs.filter(is_published=True).filter(
                 (Q(availability_start__isnull=True) | Q(availability_start__lte=now))
@@ -106,6 +107,7 @@ class ContentItemDetailView(APIView):
 
     serializer_class = ContentItemSerializer
     permission_classes = [IsAuthenticatedAndActive]
+    required_course_permissions = ["content.manage"]
 
     def get_permissions(self):
         if self.request.method in ("PATCH", "PUT", "DELETE"):
@@ -117,7 +119,9 @@ class ContentItemDetailView(APIView):
 
     def get(self, request, pk):
         item = self._get(pk)
-        if not _can_manage_content(request, item.course_module.course_offering):
+        if not _can_manage_content(
+            request, item.course_module.course_offering, self
+        ):
             if not _student_can_view(request, item):
                 return error_response("Content is not available.", status_code=404)
         # Record learning event (fire-and-forget)
@@ -189,12 +193,19 @@ class ContentItemDetailView(APIView):
 class ContentPublishView(APIView):
     serializer_class = ContentItemSerializer
     permission_classes = [IsAuthenticatedAndActive, CanManageCourseContent]
+    required_course_permissions = ["content.manage"]
 
     def post(self, request, pk):
         item = get_object_or_404(ContentItem, pk=pk, deleted_at__isnull=True)
         self.check_object_permissions(request, item.course_module.course_offering)
         item.is_published = True
         item.save(update_fields=["is_published", "updated_at"])
+        # Students only see content inside published modules — publishing an
+        # item must also publish its module or the item stays invisible.
+        module = item.course_module
+        if not module.is_published:
+            module.is_published = True
+            module.save(update_fields=["is_published", "updated_at"])
         return success_response(
             data=ContentItemSerializer(item).data,
             message="Content published.",
@@ -204,6 +215,7 @@ class ContentPublishView(APIView):
 class ContentUnpublishView(APIView):
     serializer_class = ContentItemSerializer
     permission_classes = [IsAuthenticatedAndActive, CanManageCourseContent]
+    required_course_permissions = ["content.manage"]
 
     def post(self, request, pk):
         item = get_object_or_404(ContentItem, pk=pk, deleted_at__isnull=True)

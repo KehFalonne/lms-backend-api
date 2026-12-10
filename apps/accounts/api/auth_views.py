@@ -4,13 +4,12 @@ Auth endpoints — per backend doc §9.
 Views stay thin: validate → call service → envelope response.
 """
 
+from datetime import datetime, timedelta, timezone as dt_timezone
+from django.contrib.auth import get_user_model
+from django.utils import timezone
 from rest_framework import status
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.throttling import ScopedRateThrottle
-from datetime import datetime, timezone as dt_timezone
-
-from django.contrib.auth import get_user_model
-from django.utils import timezone
 from rest_framework_simplejwt.exceptions import TokenError
 from rest_framework_simplejwt.tokens import RefreshToken
 from rest_framework_simplejwt.views import TokenRefreshView
@@ -30,7 +29,9 @@ from apps.accounts.serializers import (
 )
 from apps.accounts.services import AuthService, PasswordService
 from apps.accounts.services.auth_service import AuthError
+from apps.common.ip_utils import resolve_client_ip
 from apps.files.models import File, FileStatus
+from apps.university.services.settings_service import PlatformSettings
 
 
 def _auth_error_response(exc: AuthError):
@@ -62,6 +63,14 @@ class LoginView(APIView):
                 user_agent=ua,
             )
         except AuthError as exc:
+            # Record AFTER the atomic block in AuthService.login rolled back,
+            # so the failed attempt survives in the audit log.
+            AuthService.record_failed_login(
+                identifier=serializer.validated_data["identifier"],
+                reason=exc.code,
+                ip_address=ip,
+                user_agent=ua,
+            )
             return _auth_error_response(exc)
         try:
             from apps.analytics.services.event_service import EventService
@@ -199,11 +208,11 @@ class RefreshTokenView(TokenRefreshView):
                 user_id = token.get("user_id")
                 session_id = token.get("session_id")
                 user = get_user_model().objects.filter(id=user_id).first()
-                if user and hasattr(user, "student_profile"):
-                    if not session_id:
-                        return error_response(
-                            "Session expired or revoked.", status_code=401
-                        )
+                if user and not session_id:
+                    return error_response(
+                        "Session expired or revoked.", status_code=401
+                    )
+                if user and session_id:
                     session = UserSession.objects.filter(
                         id=session_id,
                         user=user,
@@ -213,6 +222,16 @@ class RefreshTokenView(TokenRefreshView):
                     if not session:
                         return error_response(
                             "Session expired or revoked.", status_code=401
+                        )
+                    timeout = PlatformSettings.get("security.session_timeout_minutes", {})
+                    timeout_minutes = timeout.get("minutes", 480)
+                    if session.last_activity_at <= timezone.now() - timedelta(
+                        minutes=timeout_minutes
+                    ):
+                        session.revoked_at = timezone.now()
+                        session.save(update_fields=["revoked_at"])
+                        return error_response(
+                            "Session expired due to inactivity.", status_code=401
                         )
             except TokenError:
                 pass  # Delegate invalid/blacklisted token handling to SimpleJWT.
@@ -225,7 +244,7 @@ class RefreshTokenView(TokenRefreshView):
                 user = get_user_model().objects.filter(
                     id=old_token.get("user_id")
                 ).first()
-                if user and hasattr(user, "student_profile") and session_id:
+                if user and session_id:
                     new_refresh = RefreshToken(response.data["refresh"])
                     new_refresh["session_id"] = str(session_id)
                     response.data["refresh"] = str(new_refresh)
@@ -239,14 +258,18 @@ class RefreshTokenView(TokenRefreshView):
                         session.expires_at = datetime.fromtimestamp(
                             new_refresh["exp"], tz=dt_timezone.utc
                         )
-                        session.save(update_fields=["refresh_token_hash", "expires_at"])
+                        session.last_activity_at = timezone.now()
+                        session.save(
+                            update_fields=[
+                                "refresh_token_hash",
+                                "expires_at",
+                                "last_activity_at",
+                            ]
+                        )
             except (TokenError, KeyError):
                 pass
         return response
 
 
 def _client_ip(request) -> str | None:
-    xff = request.META.get("HTTP_X_FORWARDED_FOR")
-    if xff:
-        return xff.split(",")[0].strip()
-    return request.META.get("REMOTE_ADDR")
+    return resolve_client_ip(request)

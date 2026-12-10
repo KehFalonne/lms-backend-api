@@ -14,9 +14,9 @@ from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework import filters, status, viewsets
 from rest_framework.decorators import action
 from django.shortcuts import get_object_or_404
-from rest_framework.permissions import IsAdminUser
 
 from apps.common.responses import error_response, success_response
+from apps.accounts.permissions import HasGlobalPermissionCode, IsAuthenticatedAndActive
 from apps.accounts.serializers import (
     AssignRoleSerializer,
     AdminPasswordResetSerializer,
@@ -38,7 +38,21 @@ class UserViewSet(viewsets.ModelViewSet):
     """
 
     queryset = User.objects.select_related("student_profile", "staff_profile").all()
-    permission_classes = [IsAdminUser]
+    permission_classes = [IsAuthenticatedAndActive, HasGlobalPermissionCode]
+    permission_codes_by_action = {
+        "list": ["users.view"],
+        "retrieve": ["users.view"],
+        "create": ["users.create"],
+        "update": ["users.update"],
+        "partial_update": ["users.update"],
+        "destroy": ["users.deactivate"],
+        "activate": ["users.activate"],
+        "deactivate": ["users.deactivate"],
+        "reset_password": ["users.update"],
+        "list_roles": ["users.view"],
+        "assign_role": ["users.assign_role"],
+        "revoke_role": ["users.assign_role"],
+    }
     filter_backends = [
         DjangoFilterBackend,
         filters.SearchFilter,
@@ -57,6 +71,15 @@ class UserViewSet(viewsets.ModelViewSet):
         if self.action == "me":
             return UserMeSerializer
         return UserSerializer
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        profile_type = self.request.query_params.get("profile_type")
+        if profile_type == "student":
+            qs = qs.filter(student_profile__isnull=False)
+        elif profile_type == "staff":
+            qs = qs.filter(staff_profile__isnull=False)
+        return qs
 
     def create(self, request, *args, **kwargs):
         serializer = self.get_serializer(data=request.data)
@@ -199,18 +222,17 @@ class UserViewSet(viewsets.ModelViewSet):
             OpenApiParameter("assignment_id", OpenApiTypes.UUID, OpenApiParameter.PATH)
         ]
     )
-    @action(
-        detail=True,
-        methods=["delete"],
-        url_path=r"roles/(?P<assignment_id>[^/.]+)",
-    )
     def revoke_role(self, request, pk=None, assignment_id=None):
         """
         DELETE /api/v1/users/{id}/roles/{assignment_id}/   (backend doc §15)
         """
         user = self.get_object()
         try:
-            RBACService.revoke_role(user=user, assignment_id=assignment_id)
+            RBACService.revoke_role(
+                user=user,
+                assignment_id=assignment_id,
+                revoked_by=request.user,
+            )
         except RBACError as exc:
             return error_response(
                 exc.args[0], status_code=400, errors={"code": [exc.code]}

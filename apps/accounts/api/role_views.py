@@ -5,11 +5,11 @@ Roles & permissions endpoints — backend doc §16.
 from django.contrib.auth import get_user_model
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
-from rest_framework.permissions import IsAdminUser
 from rest_framework.views import APIView
 
 from apps.common.responses import error_response, success_response
 from apps.accounts.models import Permission, Role
+from apps.accounts.permissions import HasGlobalPermissionCode, IsAuthenticatedAndActive
 from apps.accounts.serializers import (
     PermissionSerializer,
     RoleDetailSerializer,
@@ -26,7 +26,15 @@ class RoleViewSet(viewsets.ViewSet):
     """CRUD for roles + role-permission management."""
 
     serializer_class = RoleSerializer
-    permission_classes = [IsAdminUser]
+    permission_classes = [IsAuthenticatedAndActive, HasGlobalPermissionCode]
+    permission_codes_by_action = {
+        "list": ["roles.view"],
+        "retrieve": ["roles.view"],
+        "create": ["roles.create"],
+        "partial_update": ["roles.update"],
+        "destroy": ["roles.delete"],
+        "permissions": {"GET": ["roles.view"], "PUT": ["roles.manage_permissions"]},
+    }
 
     def list(self, request):
         qs = roles_with_counts()
@@ -73,6 +81,7 @@ class RoleViewSet(viewsets.ViewSet):
                 description=serializer.validated_data.get(
                     "description", role.description
                 ),
+                actor=request.user,
             )
         except RBACError as exc:
             return error_response(exc.args[0], status_code=400)
@@ -115,7 +124,9 @@ class RoleViewSet(viewsets.ViewSet):
         serializer.is_valid(raise_exception=True)
         try:
             RBACService.set_role_permissions(
-                role=role, permission_ids=serializer.validated_data["permission_ids"]
+                role=role,
+                permission_ids=serializer.validated_data["permission_ids"],
+                actor=request.user,
             )
         except RBACError as exc:
             return error_response(
@@ -135,7 +146,8 @@ class PermissionListView(APIView):
     """Flat list of all permissions (backend doc §16)."""
 
     serializer_class = PermissionSerializer
-    permission_classes = [IsAdminUser]
+    permission_classes = [IsAuthenticatedAndActive, HasGlobalPermissionCode]
+    required_permissions = ["roles.view"]
 
     def get(self, request):
         module = request.query_params.get("module")

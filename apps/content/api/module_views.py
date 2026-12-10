@@ -4,7 +4,6 @@ from django.db.models import Q
 from drf_spectacular.utils import extend_schema, OpenApiParameter
 from drf_spectacular.types import OpenApiTypes
 from rest_framework import status
-from rest_framework.permissions import IsAdminUser
 from rest_framework.views import APIView
 
 from apps.accounts.permissions import IsAuthenticatedAndActive
@@ -15,8 +14,8 @@ from apps.courses.models import CourseOffering
 from apps.courses.permissions import CanManageCourseContent
 
 
-def _can_manage_content(request, offering):
-    return CanManageCourseContent().has_object_permission(request, None, offering)
+def _can_manage_content(request, offering, view):
+    return CanManageCourseContent().has_object_permission(request, view, offering)
 
 
 class OfferingModuleListCreateView(APIView):
@@ -27,6 +26,7 @@ class OfferingModuleListCreateView(APIView):
 
     serializer_class = CourseModuleSerializer
     permission_classes = [IsAuthenticatedAndActive]
+    required_course_permissions = ["content.manage"]
 
     def get_permissions(self):
         if self.request.method == "POST":
@@ -39,7 +39,7 @@ class OfferingModuleListCreateView(APIView):
     def get(self, request, offering_id):
         offering = self._get_offering(offering_id)
         qs = offering.modules.all().order_by("position")
-        if not _can_manage_content(request, offering):
+        if not _can_manage_content(request, offering, self):
             now = timezone.now()
             qs = qs.filter(is_published=True).filter(
                 (Q(availability_start__isnull=True) | Q(availability_start__lte=now))
@@ -53,6 +53,11 @@ class OfferingModuleListCreateView(APIView):
 
         serializer = CourseModuleSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
+
+        # Modules are published on creation by default so lecturers don't have
+        # to flip a second switch before students can see published materials.
+        # Clients may still pass is_published=false explicitly for a draft.
+        serializer.validated_data.setdefault("is_published", True)
 
         next_position = (
             offering.modules.order_by("-position")
@@ -83,6 +88,7 @@ class ModuleDetailView(APIView):
 
     serializer_class = CourseModuleSerializer
     permission_classes = [IsAuthenticatedAndActive]
+    required_course_permissions = ["content.manage"]
 
     def get_permissions(self):
         if self.request.method in ("PATCH", "PUT", "DELETE"):
@@ -179,6 +185,12 @@ class MyContentTreeView(APIView):
                             "body": item.body,
                             "transcript": item.transcript,
                             "externalUrl": item.external_url,
+                            "fileId": str(item.file_id) if item.file_id else None,
+                            "thumbnailFileId": (
+                                str(item.thumbnail_file_id)
+                                if item.thumbnail_file_id
+                                else None
+                            ),
                             "position": item.position,
                             "isRequired": item.is_required,
                         }

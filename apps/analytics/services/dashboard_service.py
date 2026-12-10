@@ -48,6 +48,10 @@ class DashboardService:
             course_offering_id__in=offering_ids,
         )
 
+        from apps.analytics.services.insights_service import InsightsService
+
+        insights = InsightsService.student_insights(user)
+
         return {
             "courses": [
                 {
@@ -80,11 +84,18 @@ class DashboardService:
                 {
                     "courseOfferingId": str(p.course_offering_id),
                     "percentage": str(p.progress_percentage),
+                    "masteryPercentage": str(p.mastery_percentage),
+                    "assessmentAverage": (
+                        str(p.assessment_average)
+                        if p.assessment_average is not None
+                        else None
+                    ),
                     "completed": p.content_completed,
                     "total": p.content_total,
                 }
                 for p in progress
             ],
+            "insights": insights,
         }
 
     # ────────────────────────────────────────────────────────────────
