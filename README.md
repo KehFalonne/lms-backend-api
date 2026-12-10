@@ -1,4 +1,4 @@
-# GU-LMS Backend
+# LEARNING MANAGEMENT SYSTEM BACKEND
 
 Gracious University Learning Management System — Django REST backend.
 
