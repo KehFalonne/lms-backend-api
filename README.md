@@ -10,13 +10,64 @@ Gracious University Learning Management System — Django REST backend.
 - Celery (background tasks) · Django Channels (WebSockets)
 - Daphne (ASGI) · drf-spectacular (OpenAPI)
 
-## Quick start
+For the cross-system feature overview, architecture, and local workflow, see
+the [system overview](docs/system-overview.md). The frontend is maintained in a
+separate repository.
+
+## Local development with Docker Compose
+
+The combined local workspace has a `docker-compose.yml` one level above this
+repository; that file is not tracked by the backend repository. If it is
+available, run these commands from the workspace root and create the backend
+development environment file:
 
 ```bash
-cp .env.example .env
+cp backend/.env.example backend/.env
 docker compose up --build
-docker compose exec backend python manage.py migrate
+```
+
+On Windows PowerShell, use:
+
+```powershell
+Copy-Item backend\.env.example backend\.env
+docker compose up --build
+```
+
+Compose starts the frontend, backend, PostgreSQL, Redis, Celery worker, and
+Celery Beat. The backend container applies migrations at startup. Create an
+administrator interactively when required:
+
+```bash
 docker compose exec backend python manage.py createsuperuser
+```
+
+For development fixtures only, seed sample users, academic structure, course
+delivery, and learning data:
+
+```bash
+docker compose exec backend python manage.py seed_all
+```
+
+`seed_all --reset` deletes seeded data before recreating it; do not use it
+against data you need to keep.
+
+## Backend domains
+
+The API is versioned under `/api/v1/`. Its Django apps cover accounts and RBAC,
+university structure, academic periods, courses and enrollment, content and
+files, announcements and discussions, assignments and peer review, assessments,
+grading, analytics, audit, notifications, and calendar events.
+
+OpenAPI endpoints are served at `/api/schema/`, `/api/docs/` (Swagger UI), and
+`/api/redoc/`. Notification WebSockets are served through the ASGI application
+and use authenticated JWT sessions.
+
+## Tests
+
+With the development requirements installed, run from `backend/`:
+
+```bash
+python -m pytest
 ```
 
 ## Academic period rollover
