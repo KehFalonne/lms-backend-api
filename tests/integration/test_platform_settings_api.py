@@ -1,3 +1,4 @@
+import json
 from urllib.parse import parse_qs, urlparse
 
 import pytest
@@ -82,6 +83,56 @@ def test_public_settings_preserve_setting_keys_and_upload_limit():
         setting["key"] for setting in anonymous_response.json()["data"]["settings"]
     }
     assert "institution.name" in anonymous_keys
+
+
+def test_admissions_date_can_be_saved_from_json_encoded_request_body():
+    admin = get_user_model().objects.create_superuser(
+        email="admissions-settings-admin@x.y",
+        university_id="GU-ADMISSIONS-SETTINGS-ADMIN",
+        password="test-password",
+        first_name="Admissions",
+        last_name="Admin",
+    )
+    api = APIClient()
+    api.force_authenticate(user=admin)
+
+    payload = {
+        "settings": [
+            {
+                "key": "website.admissions",
+                "value": {"applicationOpensAt": "2027-09-01"},
+            }
+        ]
+    }
+    response = api.patch("/api/v1/settings/", payload, format="json")
+
+    assert response.status_code == 200
+    assert response.json()["data"]["updated"] == ["website.admissions"]
+    assert PlatformSetting.objects.get(key="website.admissions").value == {
+        "applicationOpensAt": "2027-09-01"
+    }
+
+    public_response = APIClient().get("/api/v1/settings/public/")
+    public_admissions = next(
+        setting["value"]
+        for setting in public_response.json()["data"]["settings"]
+        if setting["key"] == "website.admissions"
+    )
+    assert public_admissions["title"] == "Applications open soon"
+    assert public_admissions["dates"] == [
+        {"icon": "calendar", "label": "Opening date", "value": "1 September 2027"}
+    ]
+
+    encoded_response = api.patch(
+        "/api/v1/settings/",
+        json.dumps(json.dumps(payload)),
+        content_type="application/json",
+    )
+
+    assert encoded_response.status_code == 200
+    assert PlatformSetting.objects.get(key="website.admissions").value == {
+        "applicationOpensAt": "2027-09-01"
+    }
 
 
 def test_unknown_settings_are_hidden_and_rejected_without_partial_updates():

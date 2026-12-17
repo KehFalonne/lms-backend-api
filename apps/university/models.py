@@ -197,6 +197,7 @@ class Programme(models.Model):
 class SettingCategory(models.TextChoices):
     FEATURE = "FEATURE", _("Feature flags")
     INSTITUTION = "INSTITUTION", _("Institution profile")
+    WEBSITE = "WEBSITE", _("Website content")
     SECURITY = "SECURITY", _("Security & policies")
 
 

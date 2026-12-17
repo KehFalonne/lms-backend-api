@@ -1,6 +1,11 @@
 """Platform settings service — cached reads, admin writes, defaults registry."""
 
 import logging
+from copy import deepcopy
+from datetime import datetime, time
+
+from django.utils import timezone
+from django.utils.dateparse import parse_date
 
 from django.core.cache import cache
 
@@ -97,6 +102,14 @@ DEFAULTS: dict[str, dict] = {
         "value": {"text": ""},
         "is_public": True,
     },
+    # ── Website content (public) ────────────────────────────────────
+    "website.admissions": {
+        "category": "WEBSITE",
+        "label": "Application opening date",
+        "description": "Set the date applications open. The landing page message updates automatically.",
+        "value": {"applicationOpensAt": ""},
+        "is_public": True,
+    },
     # ── Security & policies (private) ───────────────────────────────
     "security.session_timeout_minutes": {
         "category": "SECURITY",
@@ -163,11 +176,96 @@ class PlatformSettings:
     @staticmethod
     def public_settings() -> list[dict]:
         """Public-safe subset for non-admin clients."""
-        return [
-            {"key": key, "value": s["value"], "label": s["label"]}
-            for key, s in PlatformSettings.all_settings().items()
-            if s["isPublic"]
-        ]
+        settings = []
+        now = timezone.now()
+        for key, setting in PlatformSettings.all_settings().items():
+            if not setting["isPublic"]:
+                continue
+
+            value = deepcopy(setting["value"])
+            if key == "website.admissions" and isinstance(value, dict):
+                value = PlatformSettings._public_admissions_content(value, now)
+
+            settings.append({"key": key, "value": value, "label": setting["label"]})
+        return settings
+
+    @staticmethod
+    def next_admissions_update_at():
+        """Return when a future application date changes the landing-page message."""
+        now = timezone.now()
+        admissions = PlatformSettings.all_settings().get("website.admissions", {})
+        value = admissions.get("value", {})
+        opening_date = value.get("applicationOpensAt") if isinstance(value, dict) else None
+        if not isinstance(opening_date, str) or not opening_date:
+            return None
+        parsed_date = parse_date(opening_date)
+        if parsed_date is None or parsed_date <= timezone.localdate(now):
+            return None
+        boundary = timezone.make_aware(datetime.combine(parsed_date, time.min))
+        return boundary.isoformat()
+
+    @staticmethod
+    def _public_admissions_content(value: dict, now) -> dict:
+        """Generate landing-page admissions copy from the one admin date field."""
+        raw_date = value.get("applicationOpensAt")
+        opening_date = parse_date(raw_date) if isinstance(raw_date, str) and raw_date else None
+        today = timezone.localdate(now)
+        formatted_date = (
+            f"{opening_date.day} {opening_date.strftime('%B %Y')}"
+            if opening_date
+            else None
+        )
+
+        if opening_date is None:
+            title = "Admissions opening date coming soon"
+            description = "The application opening date will be announced here. Please check back for updates."
+            empty_text = "The next application opening date will be announced soon."
+            dates = []
+            steps = [
+                {
+                    "title": "Get ready to apply",
+                    "description": "Explore available programmes and check back here for the application opening date.",
+                }
+            ]
+        elif opening_date > today:
+            title = "Applications open soon"
+            description = "Applications for the next intake are scheduled to open on the date below."
+            empty_text = "Applications have not opened yet."
+            dates = [{"icon": "calendar", "label": "Opening date", "value": formatted_date}]
+            steps = [
+                {
+                    "title": "Prepare for applications",
+                    "description": "Review available programmes and prepare your supporting documents before applications open.",
+                }
+            ]
+        else:
+            title = "Applications are now open"
+            description = "We are accepting applications. Contact admissions for help with programmes and entry requirements."
+            empty_text = "Applications are now open. Contact admissions for application information."
+            dates = [
+                {
+                    "icon": "calendar",
+                    "label": "Application status",
+                    "value": f"Open now · since {formatted_date}",
+                }
+            ]
+            steps = [
+                {
+                    "title": "Start your application",
+                    "description": "Contact admissions for the application form, programme choices, and entry requirements.",
+                }
+            ]
+
+        return {
+            "eyebrow": "Admissions",
+            "title": title,
+            "description": description,
+            "emptyText": empty_text,
+            "dates": dates,
+            "steps": steps,
+            "primaryLabel": "Contact admissions",
+            "secondaryLabel": "Read FAQs",
+        }
 
     @staticmethod
     def get(key: str, default=None):

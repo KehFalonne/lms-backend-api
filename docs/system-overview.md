@@ -106,10 +106,11 @@ Only the public landing page is currently intended for indexing. Authentication
 and signed-in routes are marked `noindex`; private route prefixes are excluded
 from `robots.txt`. The sitemap contains only the public landing page.
 
-When the production domain is chosen, set `NEXT_PUBLIC_SITE_URL` to its HTTPS
-origin before building the frontend. This enables canonical URLs, absolute
-social-image URLs, and the sitemap's public URL. No public course or programme
-catalogue is currently exposed for indexing.
+The school's planned production domain is `https://gueduc.org`. Set
+`NEXT_PUBLIC_SITE_URL` to the deployed HTTPS origin before building the
+frontend. This enables canonical URLs, absolute social-image URLs, and the
+sitemap's public URL. No public course or programme catalogue is currently
+exposed for indexing.
 
 ## Repository map
 
