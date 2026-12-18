@@ -13,6 +13,7 @@ from pathlib import Path
 import environ
 import os
 
+
 # ──────────────────────────────────────────────────────────────────────
 # Paths & Environment
 # ──────────────────────────────────────────────────────────────────────
@@ -38,6 +39,10 @@ environ.Env.read_env(BASE_DIR / ".env")
 SECRET_KEY = env("DJANGO_SECRET_KEY", default="unsafe-dev-key-change-me")
 DEBUG = env("DJANGO_DEBUG")
 ALLOWED_HOSTS = env("DJANGO_ALLOWED_HOSTS")
+
+RENDER_EXTERNAL_HOSTNAME = os.environ.get('RENDER_EXTERNAL_HOSTNAME')
+if RENDER_EXTERNAL_HOSTNAME:
+    ALLOWED_HOSTS.append(RENDER_EXTERNAL_HOSTNAME)
 
 INSTITUTION_NAME = env("INSTITUTION_NAME", default="Gracious University")
 INSTITUTION_CODE = env("INSTITUTION_CODE", default="GU")
@@ -336,7 +341,8 @@ else:
         raise ValueError("AWS_S3_REGION_NAME is required.")
 
     if STORAGE_PROVIDER in {"R2", "MINIO"} and not AWS_S3_ENDPOINT_URL:
-        raise ValueError(f"AWS_S3_ENDPOINT_URL is required for {STORAGE_PROVIDER}.")
+        raise ValueError(
+            f"AWS_S3_ENDPOINT_URL is required for {STORAGE_PROVIDER}.")
 
     STORAGES = {
         "default": {
@@ -385,8 +391,10 @@ CHANNEL_LAYERS = {
 # ──────────────────────────────────────────────────────────────────────
 # Celery (per backend architecture doc, section 34)
 # ──────────────────────────────────────────────────────────────────────
-CELERY_BROKER_URL = env("CELERY_BROKER_URL", default="redis://localhost:6379/1")
-CELERY_RESULT_BACKEND = env("CELERY_RESULT_BACKEND", default="redis://localhost:6379/2")
+CELERY_BROKER_URL = env("CELERY_BROKER_URL",
+                        default="redis://localhost:6379/1")
+CELERY_RESULT_BACKEND = env("CELERY_RESULT_BACKEND",
+                            default="redis://localhost:6379/2")
 CELERY_RESULT_EXTENDED = True
 CELERY_TASK_SERIALIZER = "json"
 CELERY_RESULT_SERIALIZER = "json"
@@ -407,7 +415,8 @@ EMAIL_PORT = env.int("EMAIL_PORT", default=587)
 EMAIL_HOST_USER = env("EMAIL_HOST_USER", default="")
 EMAIL_HOST_PASSWORD = env("EMAIL_HOST_PASSWORD", default="")
 EMAIL_USE_TLS = True
-DEFAULT_FROM_EMAIL = env("DEFAULT_FROM_EMAIL", default="noreply@graciousuniversity.edu")
+DEFAULT_FROM_EMAIL = env("DEFAULT_FROM_EMAIL",
+                         default="noreply@graciousuniversity.edu")
 # Frontend URL for building links in emails
 FRONTEND_URL = env("FRONTEND_URL", default="http://localhost:3000")
 # ──────────────────────────────────────────────────────────────────────
