@@ -46,13 +46,13 @@ RUN pip install --upgrade pip \
 COPY --chown=appuser:appuser . .
 
 # Collect static into a separate layer for caching
-RUN python manage.py collectstatic --noinput --clear || true
+RUN python manage.py collectstatic --noinput --clear
 
 USER appuser
 
 EXPOSE 8000
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
-    CMD curl -f http://localhost:8000/api/v1/health/live/ || exit 1
+    CMD curl -f http://localhost:${PORT:-8000}/api/v1/health/live/ || exit 1
 
-CMD ["daphne", "-b", "0.0.0.0", "-p", "8000", "config.asgi:application"]
+CMD ["/bin/sh", "/app/start-production.sh"]
