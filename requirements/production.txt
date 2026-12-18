@@ -4,4 +4,4 @@
 sentry-sdk==2.14.0
 
 # Static file serving behind a real reverse proxy
-whitenoise==6.7.0
+whitenoise==6.12.0

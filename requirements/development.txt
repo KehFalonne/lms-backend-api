@@ -1,4 +1,4 @@
--r base.txt
+-r production.txt
 
 # Testing
 pytest==8.3.2

@@ -45,11 +45,6 @@ django-redis==5.4.0
 # word document
 docx==0.2.4
 
-# Observability
-sentry-sdk==2.14.0
-
-# Static file serving behind a real reverse proxy
-whitenoise==6.7.0
 # Content import from URL
 requests==2.34.2
 trafilatura==2.4.0
