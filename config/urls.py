@@ -27,6 +27,7 @@ from drf_spectacular.views import (
     SpectacularSwaggerView,
 )
 from apps.accounts.api.role_views import PermissionListView, RoleViewSet
+from apps.common.views import health_live
 
 router = DefaultRouter()
 router.register(r"users", UserViewSet, basename="user")
@@ -56,6 +57,7 @@ api_v1_patterns = [
 
 urlpatterns = [
     path("admin/", admin.site.urls),
+    path("api/v1/health/live/", health_live, name="health-live"),
     # ── API v1 (per backend architecture doc, section 12) ──
     path("api/v1/", include((api_v1_patterns, "v1"), namespace="v1")),
     # ── OpenAPI (per backend architecture doc, section 40) ──

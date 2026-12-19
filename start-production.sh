@@ -1,6 +1,8 @@
 #!/bin/sh
 set -e
 
+echo "Storage provider: ${STORAGE_PROVIDER:-LOCAL} bucket: ${AWS_STORAGE_BUCKET_NAME:-<none>} region: ${AWS_S3_REGION_NAME:-<none>}"
+
 echo "Starting database migrations..."
 python manage.py migrate --noinput
 
