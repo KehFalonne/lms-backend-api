@@ -2,10 +2,14 @@
 Global DRF exception handler — normalizes every error into the standard
 envelope defined in backend architecture doc §14.
 
-Never leaks stack traces in production.
+Never leaks stack traces in production responses; logs them server-side.
 """
 
+import logging
+import traceback
 from datetime import datetime, timezone as dt_timezone
+
+logger = logging.getLogger(__name__)
 
 from django.core.exceptions import PermissionDenied as DjangoPermissionDenied
 from django.core.exceptions import ValidationError as DjangoValidationError
@@ -28,11 +32,19 @@ def _envelope(status_code, message, errors=None, path=None):
 
 
 def global_exception_handler(exc, context):
-    import traceback
-
-    traceback.print_exc()
     request = context.get("request") if context else None
     path = getattr(request, "path", "") if request else ""
+    # log with an explicit exc_info tuple: print_exc() can show "NoneType"
+    # when the handler runs outside an active except block
+    logger.error(
+        "Unhandled exception on %s %s: %s",
+        getattr(request, "method", ""),
+        path,
+        exc,
+        exc_info=(type(exc), exc, exc.__traceback__),
+    )
+    # also write the full traceback to stderr (container logs)
+    traceback.print_exception(type(exc), exc, exc.__traceback__)
 
     # Let DRF handle its own first (it knows about APIException etc.)
     response = drf_exception_handler(exc, context)
