@@ -4,6 +4,7 @@ import logging
 from copy import deepcopy
 from datetime import datetime, time
 
+from django.db import IntegrityError
 from django.utils import timezone
 from django.utils.dateparse import parse_date
 
@@ -285,16 +286,30 @@ class PlatformSettings:
         if spec is None:
             logger.warning("Unknown platform setting key: %s", key)
             return False
-        PlatformSetting.objects.update_or_create(
-            key=key,
-            defaults={
-                "category": spec["category"],
-                "label": spec["label"],
-                "description": spec["description"],
-                "is_public": spec["is_public"],
-                "value": value,
-                "updated_by": user,
-            },
+        fields = {
+            "category": spec["category"],
+            "label": spec["label"],
+            "description": spec["description"],
+            "is_public": spec["is_public"],
+            "value": value,
+        }
+
+        updated = PlatformSetting.objects.filter(key=key).update(
+            **fields,
+            updated_by_id=user.pk if user is not None else None,
+            updated_at=timezone.now(),
         )
+        if updated == 0:
+            try:
+                PlatformSetting.objects.create(key=key, updated_by=user, **fields)
+            except IntegrityError:
+                updated = PlatformSetting.objects.filter(key=key).update(
+                    **fields,
+                    updated_by_id=user.pk if user is not None else None,
+                    updated_at=timezone.now(),
+                )
+                if updated == 0:
+                    logger.exception("Failed to persist platform setting %s", key)
+                    return False
         cache.delete(CACHE_KEY)
         return True

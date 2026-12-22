@@ -1,5 +1,6 @@
 import copy
 import json
+from unittest.mock import MagicMock
 from urllib.parse import parse_qs, urlparse
 
 import pytest
@@ -417,3 +418,58 @@ def test_error_detail_only_returned_when_requested():
     )
     assert detailed.status_code == 500
     assert "ConnectionError" in detailed.json()["errors"]["exception"]
+
+
+def test_set_writes_a_single_row_for_an_existing_key():
+    admin = get_user_model().objects.create_superuser(
+        email="settings-idempotent-admin@x.y",
+        university_id="GU-SETTINGS-IDEMPOTENT",
+        password="test-password",
+        first_name="Settings",
+        last_name="Idempotent",
+    )
+
+    assert PlatformSettings.set("security.max_upload_mb", {"mb": 64}, user=admin) is True
+    assert PlatformSettings.set("security.max_upload_mb", {"mb": 80}, user=admin) is True
+
+    rows = PlatformSetting.objects.filter(key="security.max_upload_mb")
+    assert rows.count() == 1
+    assert PlatformSettings.get("security.max_upload_mb") == {"mb": 80}
+    assert rows.get().updated_by_id == admin.id
+
+
+def test_set_tolerates_duplicate_rows_for_a_key(monkeypatch):
+    admin = get_user_model().objects.create_superuser(
+        email="settings-duplicate-admin@x.y",
+        university_id="GU-SETTINGS-DUPLICATE",
+        password="test-password",
+        first_name="Settings",
+        last_name="Duplicate",
+    )
+    PlatformSetting.objects.create(
+        key="institution.name",
+        category=SettingCategory.INSTITUTION,
+        label="Institution name",
+        description="Display name shown across the platform.",
+        value={"name": "Old"},
+        is_public=True,
+    )
+
+    real_queryset = PlatformSetting.objects.filter(key="institution.name")
+    duplicate_queryset = MagicMock()
+
+    def fake_update(**kwargs):
+        real_queryset.update(**kwargs)
+        return 2
+
+    duplicate_queryset.update.side_effect = fake_update
+
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            PlatformSetting.objects, "filter", lambda **kwargs: duplicate_queryset
+        )
+        assert PlatformSettings.set("institution.name", {"name": "New"}, user=admin) is True
+
+    duplicate_queryset.create.assert_not_called()
+    assert PlatformSettings.get("institution.name") == {"name": "New"}
+    assert PlatformSetting.objects.filter(key="institution.name").count() == 1
