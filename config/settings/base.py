@@ -375,7 +375,14 @@ CACHES = {
     "default": {
         "BACKEND": "django_redis.cache.RedisCache",
         "LOCATION": REDIS_URL,
-        "OPTIONS": {"CLIENT_CLASS": "django_redis.client.DefaultClient"},
+        # A Redis outage must not turn into HTTP 500s (DRF throttling and
+        # view caches read the cache on every request). On connection errors
+        # django-redis returns defaults/no-ops instead of raising, so requests
+        # fall back to the DB/source and keep working until Redis recovers.
+        "OPTIONS": {
+            "CLIENT_CLASS": "django_redis.client.DefaultClient",
+            "IGNORE_EXCEPTIONS": True,
+        },
         "KEY_PREFIX": "gu_lms",
         "TIMEOUT": 300,
     }

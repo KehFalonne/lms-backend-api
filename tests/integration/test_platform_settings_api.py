@@ -1,7 +1,9 @@
+import copy
 import json
 from urllib.parse import parse_qs, urlparse
 
 import pytest
+from django.test import override_settings
 
 from django.contrib.auth import get_user_model
 from rest_framework.exceptions import ValidationError
@@ -11,8 +13,28 @@ from apps.files.models import File, FileStatus
 from apps.files.services.file_service import FileService
 from apps.university.models import PlatformSetting, SettingCategory
 from apps.university.services.settings_service import PlatformSettings
+from config.settings import base as base_settings
 
 pytestmark = pytest.mark.django_db
+
+
+def _dead_redis_cache():
+    """The production default cache config, pointed at a closed port to simulate
+    an unreachable Redis. Built from base.py so the IGNORE_EXCEPTIONS resilience
+    setting under test is the real one, not a test-local copy."""
+    config = copy.deepcopy(base_settings.CACHES["default"])
+    config["LOCATION"] = "redis://127.0.0.1:6399/0"
+    return config
+
+
+def _dead_redis_cache_without_resilience():
+    """Same dead-Redis cache but with connection errors re-raised (no
+    IGNORE_EXCEPTIONS), used as a negative control to prove the regression test
+    detects the original failure mode."""
+    config = copy.deepcopy(base_settings.CACHES["default"])
+    config["LOCATION"] = "redis://127.0.0.1:6399/0"
+    config["OPTIONS"]["IGNORE_EXCEPTIONS"] = False
+    return config
 
 
 def test_staff_flag_alone_does_not_grant_platform_settings_access():
@@ -315,3 +337,56 @@ def test_institution_logo_requires_admin_uploaded_image_and_is_public():
         format="json",
     )
     assert rejected_response.status_code == 400
+
+
+def test_settings_endpoints_survive_unreachable_redis():
+    # Regression: an unreachable Redis must not 500 the settings endpoints.
+    # The default cache ignores connection errors so reads fall back to the DB
+    # and writes still persist (previously this returned HTTP 500).
+    assert (
+        base_settings.CACHES["default"]["OPTIONS"].get("IGNORE_EXCEPTIONS") is True
+    ), "default cache must set IGNORE_EXCEPTIONS so Redis outages do not 500"
+
+    admin = get_user_model().objects.create_superuser(
+        email="redis-outage-admin@x.y",
+        university_id="GU-REDIS-OUTAGE",
+        password="test-password",
+        first_name="Redis",
+        last_name="Outage",
+    )
+    api = APIClient()
+    api.force_authenticate(user=admin)
+
+    patch_response = api.patch(
+        "/api/v1/settings/",
+        {"settings": [{"key": "security.max_upload_mb", "value": {"mb": 42}}]},
+        format="json",
+    )
+    assert patch_response.status_code == 200
+    assert patch_response.json()["data"]["updated"] == ["security.max_upload_mb"]
+
+    get_response = api.get("/api/v1/settings/")
+    assert get_response.status_code == 200
+
+
+@override_settings(CACHES={"default": _dead_redis_cache_without_resilience()})
+def test_settings_endpoint_500s_without_cache_resilience():
+    # Negative control: the same dead-Redis cache WITHOUT IGNORE_EXCEPTIONS
+    # reproduces the original 500, proving the regression test is sensitive to
+    # the resilience flag.
+    admin = get_user_model().objects.create_superuser(
+        email="no-resilience-admin@x.y",
+        university_id="GU-NO-RESILIENCE",
+        password="test-password",
+        first_name="No",
+        last_name="Resilience",
+    )
+    api = APIClient()
+    api.force_authenticate(user=admin)
+
+    response = api.patch(
+        "/api/v1/settings/",
+        {"settings": [{"key": "security.max_upload_mb", "value": {"mb": 43}}]},
+        format="json",
+    )
+    assert response.status_code == 500
