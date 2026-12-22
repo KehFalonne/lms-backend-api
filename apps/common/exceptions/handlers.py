@@ -79,7 +79,20 @@ def global_exception_handler(exc, context):
             path,
         )
 
-    # Unknown → 500 (never leak internals in production)
+    # Unknown → 500. Internals stay hidden in production unless explicitly
+    # enabled for diagnosis via EXCEPTION_DETAIL=1 or an X-Error-Detail: 1
+    # request header (turn it off once the cause is found).
+    import os
+
+    if os.environ.get("EXCEPTION_DETAIL") == "1" or (
+        request is not None and request.headers.get("X-Error-Detail") == "1"
+    ):
+        return _build(
+            500,
+            "An unexpected error occurred.",
+            {"exception": f"{type(exc).__name__}: {exc}"[:1000]},
+            path,
+        )
     return _build(500, "An unexpected error occurred.", {}, path)
 
 

@@ -390,3 +390,30 @@ def test_settings_endpoint_500s_without_cache_resilience():
         format="json",
     )
     assert response.status_code == 500
+
+
+@override_settings(CACHES={"default": _dead_redis_cache_without_resilience()})
+def test_error_detail_only_returned_when_requested():
+    admin = get_user_model().objects.create_superuser(
+        email="detail-admin@x.y",
+        university_id="GU-DETAIL",
+        password="test-password",
+        first_name="Detail",
+        last_name="Admin",
+    )
+    api = APIClient()
+    api.force_authenticate(user=admin)
+    payload = {"settings": [{"key": "security.max_upload_mb", "value": {"mb": 44}}]}
+
+    generic = api.patch("/api/v1/settings/", payload, format="json")
+    assert generic.status_code == 500
+    assert "exception" not in generic.json()["errors"]
+
+    detailed = api.patch(
+        "/api/v1/settings/",
+        payload,
+        format="json",
+        headers={"X-Error-Detail": "1"},
+    )
+    assert detailed.status_code == 500
+    assert "ConnectionError" in detailed.json()["errors"]["exception"]
